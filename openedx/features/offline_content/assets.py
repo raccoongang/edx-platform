@@ -200,7 +200,7 @@ class AssetCollector:
             return self._block_resource(url, block_type, uri)
         if (name := _static_name(url)) is None:
             return self._course_asset(url, url)
-        if (path := _normalised(unquote(name))) and (data := _read_static(path)) is not None:
+        if (path := _normalised(unquote(name))) and (data := read_static(path)) is not None:
             return self._store(url, data, _extension(path))
         return self._course_asset(name, url)
 
@@ -286,7 +286,7 @@ def _static_name(url: str) -> str | None:
     return None
 
 
-def _read_static(path: str) -> bytes | None:
+def read_static(path: str) -> bytes | None:
     """
     Return the platform's static file ``path``, found by the staticfiles finders or in the collected static files.
 
