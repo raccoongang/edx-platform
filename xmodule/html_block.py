@@ -579,6 +579,8 @@ def reset_class():
 
 reset_class()
 HtmlBlock.__name__ = "HtmlBlock"
+# LAB ONLY, never upstream: the HTML block's content_view until xblocks-core has its own.
+HtmlBlock.content_view = HtmlBlock.student_view
 
 if not settings.USE_EXTRACTED_HTML_BLOCK:
     warnings.warn(
