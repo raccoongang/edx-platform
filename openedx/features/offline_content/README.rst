@@ -3,14 +3,15 @@ Offline content
 
 Archives of course blocks that the Open edX mobile applications download and render offline. The CMS generates
 them when a course is published and the LMS announces them through the mobile API; the design is in `ADR-003`_.
-What exists today is the manifest of the archives and its lifecycle, and the render of one block's ``content_view``;
-calling the render, collecting assets, packaging and serving follow.
+What exists today is the manifest of the archives and its lifecycle, the render of one block's ``content_view`` and
+the collection of the files it references; calling them, packaging and serving follow.
 
 Other code imports only ``api.py`` and the data classes of ``data.py``. The manifest's models are in ``models.py``,
 every read and write of them is in ``manifest.py``, and the Django admin shows them read-only under *Offline
 Content* (``admin.py``). ``storage.py`` says where the archives are kept. ``blocks.py`` holds the rules about one
 block of the published course: whether its type has ``content_view``, whether every learner may see it, and the hash
-of the settings its archive is built with. ``rendering.py`` renders a published block with no user.
+of the settings its archive is built with. ``rendering.py`` renders a published block with no user, and
+``assets.py`` collects the files of its archive.
 
 Enabling it
 -----------
