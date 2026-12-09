@@ -108,12 +108,12 @@ class PackagingTest(ModuleStoreTestCase):
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
             "<title>Volts &amp; &lt;amps&gt;</title>\n"
             + "".join(f'<script src="{shared}/{name}"></script>\n' for name in (CATALOGUE.format("fr"), *PAGE_SCRIPTS))
-            + f'<link rel="stylesheet" href="{files["block_css"]}">\n'
-            f'<style>\np {{ background: url({png}) }}\n</style>\n<script>\nhead();\n</script>\n'
-            f'<link rel="stylesheet" href="{files["course_css"]}">\n'
+            + f"<link rel='stylesheet' href='{files['block_css']}' type='text/css'>\n"
+            f"<style type='text/css'>\np {{ background: url({png}) }}\n</style>\n<script>\nhead();\n</script>\n"
+            f"<link rel='stylesheet' href='{files['course_css']}' type='text/css'>\n"
             f'</head>\n<body>\n<div class="xblock"><img src="{png}"/></div>\n'
-            f'<script src="{files["block_js"]}"></script>\n<script>\nfoot();\n</script>\n'
-            f'<script src="{files["course_js"]}#v2"></script>\n'
+            f"<script src='{files['block_js']}' type='application/javascript'></script>\n<script>\nfoot();\n</script>\n"
+            f"<script src='{files['course_js']}#v2' type='application/javascript'></script>\n"
             "<script>XBlock.initializeBlocks(document.body);</script>\n</body>\n</html>\n"
         )
         assert set(archive.files) == {INDEX, png, *files.values()}
@@ -219,3 +219,9 @@ class ArchiveTest(SimpleTestCase):
             ("index.html", (1980, 1, 1, 0, 0, 0), 0o644, b"page"),
         ]
         assert Archive(dict(reversed(self.files.items()))).to_zip() == archive.to_zip()
+
+    def test_a_member_in_a_compressed_format_is_stored_and_a_text_member_deflated(self):
+        with zipfile.ZipFile(io.BytesIO(Archive({"assets/a.png": PNG, "assets/a.js": b"a();"}).to_zip())) as zipped:
+            compression = {info.filename: info.compress_type for info in zipped.infolist()}
+
+        assert compression == {"assets/a.png": zipfile.ZIP_STORED, "assets/a.js": zipfile.ZIP_DEFLATED}

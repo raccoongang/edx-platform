@@ -164,21 +164,16 @@ class AssetCollector:
             base: the URL ``ref`` is relative to, a collected stylesheet's; empty for the page.
         """
         try:
-            return self._resolve(ref, link, base)
-        except ValueError:
+            parts = urlsplit(ref)
+            if parts.scheme in _LEFT_ALONE or not (parts.netloc or parts.path) or parts.path in self.files:
+                return None  # names no file, or is a member already
+
+            resolved = urljoin(base, ref)
+            parts = urlsplit(resolved)
+        except ValueError:  # malformed
             self._skip(ref, UNRESOLVED)
             return None
 
-    def _resolve(self, ref: str, link: bool, base: str) -> str | None:
-        """
-        The work of :meth:`_rewrite`; a malformed reference raises ``ValueError``.
-        """
-        parts = urlsplit(ref)
-        if parts.scheme in _LEFT_ALONE or not (parts.netloc or parts.path) or parts.path in self.files:
-            return None  # names no file, or is a member already
-
-        ref = urljoin(base, ref)
-        parts = urlsplit(ref)
         url = urlunsplit(parts._replace(query="", fragment=""))
 
         if _static_name(url) is not None or url.startswith((_RESOURCE_VIEW, *_COURSE_ASSET_URLS)):
@@ -188,13 +183,13 @@ class AssetCollector:
         if parts.scheme or parts.netloc:
             rewritten, reason = None, EXTERNAL
         elif url.startswith("/"):
-            rewritten = ref = self._lms_root + ref
-            reason = EXTERNAL
+            resolved = self._lms_root + resolved  # recorded as the absolute URL it becomes
+            rewritten, reason = resolved, EXTERNAL
         else:
             rewritten, reason = None, UNRESOLVED
 
         if not link:
-            self._skip(ref, reason)
+            self._skip(resolved, reason)
 
         return rewritten
 
@@ -326,7 +321,7 @@ def read_static(path: str) -> bytes | None:
     try:
         with staticfiles_storage.open(path) as file:
             return file.read()
-    except OSError:  # no such file, or a directory
+    except (OSError, ValueError):  # no such file, a directory, or a name no file system holds (a NUL)
         return None
 
 

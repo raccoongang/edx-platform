@@ -39,6 +39,15 @@ PAGE_SCRIPTS = (
 CATALOGUE = "js/i18n/{}/djangojs.js"
 
 _CSS, _JAVASCRIPT = "text/css", "application/javascript"
+#: The extensions of members in formats compressed already: images, audio, video, fonts and archives, Office
+#: documents among them.
+_COMPRESSED = frozenset({
+    "png", "jpg", "jpeg", "gif", "webp", "avif",
+    "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac",
+    "mp4", "m4v", "mov", "webm", "ogv",
+    "woff", "woff2",
+    "zip", "gz", "tgz", "bz2", "xz", "7z", "docx", "xlsx", "pptx",
+})
 _PAGE = """<!DOCTYPE html>
 <html lang="{language}" dir="{direction}">
 <head>
@@ -90,13 +99,16 @@ class Archive:
     def to_zip(self) -> bytes:
         """
         Return the ZIP of the members, sorted and with fixed times and permissions: the same members, the same bytes.
+
+        A member in a compressed format is stored, the others deflated.
         """
         buffer = io.BytesIO()
 
         with zipfile.ZipFile(buffer, "w") as archive:
             for name in sorted(self.files):
                 info = zipfile.ZipInfo(name)  # dated 1980-01-01 00:00, never now
-                info.compress_type = zipfile.ZIP_DEFLATED
+                compressed = name.rpartition(".")[2] in _COMPRESSED
+                info.compress_type = zipfile.ZIP_STORED if compressed else zipfile.ZIP_DEFLATED
                 info.external_attr = 0o644 << 16
                 archive.writestr(info, self.files[name])
 
@@ -175,9 +187,11 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
         language=escape(rendering.language),
         direction=_direction(rendering.language),
         title=escape(rendering.display_name),
-        head="\n".join([*platform, *(_tag(each) for each in resources if each.placement == "head")]),
+        head="\n".join(
+            [*platform, *(Fragment.resource_to_html(each) for each in resources if each.placement == "head")]
+        ),
         body=block.content,
-        foot="\n".join(_tag(each) for each in resources if each.placement == "foot"),
+        foot="\n".join(Fragment.resource_to_html(each) for each in resources if each.placement == "foot"),
     )
 
     return Archive({INDEX: page.encode(), **collector.files}, list(collector.skipped), shared.content_hash)
@@ -195,15 +209,3 @@ def _direction(language: str) -> str:
     Return the direction of the text of ``language``, ``rtl`` or ``ltr``.
     """
     return "rtl" if language.split("-")[0] in settings.LANGUAGES_BIDI else "ltr"
-
-
-def _tag(resource) -> str:
-    """
-    Return the tag of a stylesheet or a script, given as a member name or as text.
-    """
-    url = resource.kind == "url"
-
-    if resource.mimetype == _CSS:
-        return f'<link rel="stylesheet" href="{resource.data}">' if url else f"<style>\n{resource.data}\n</style>"
-
-    return f'<script src="{resource.data}"></script>' if url else f"<script>\n{resource.data}\n</script>"

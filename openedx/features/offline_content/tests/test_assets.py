@@ -179,9 +179,9 @@ class AssetCollectorTest(ModuleStoreTestCase):
         self.write(self.static, "offline/a b.js", b"a();")
         refused = (
             "/static/../outside.js", "/static//etc/hosts", "/static/offline/%2E%2E/%2E%2E/outside.js", "/static/",
-            "/xblock/resource/package_block/public/../../outside.js",
+            "/xblock/resource/package_block/public/../../outside.js", "/static/%00",
         )
-        malformed = ("http://[example.com]/x.js", "/static/%00")
+        malformed = ("http://[example.com]/x.js",)
         urls = ("/static/offline/x/../a%20b.js?v=2", *refused, *malformed)
 
         body = self.body("".join(f'<script src="{url}"></script>' for url in urls))
