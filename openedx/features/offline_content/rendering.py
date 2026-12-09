@@ -106,7 +106,7 @@ def render_content_view(usage_key: UsageKey, lookup_asset_url: LookupAssetUrl) -
         rendering = Rendering(
             display_name=block.display_name_with_default,
             language=course.language or settings.LANGUAGE_CODE,
-            request_token=uuid.uuid5(uuid.NAMESPACE_URL, str(usage_key)).hex,  # unchanged content renders the same
+            request_token=uuid.uuid5(uuid.NAMESPACE_URL, str(usage_key)).hex,  # stable token for a block
             built_on=block.published_on,
             settings_hash=settings_hash(block, course),
             course_wide_css=tuple(course.course_wide_css),

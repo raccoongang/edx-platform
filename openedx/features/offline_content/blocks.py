@@ -67,6 +67,7 @@ def settings_hash(block: XBlock, course: XBlock) -> str:
     """
     values = {name: field.to_json(field.read_from(block)) for name, field in block.fields.items()
               if name in InheritanceMixin.fields}  # pylint: disable=unsupported-membership-test
+
     values.update(
         audience=audience(block),
         course_language=course.language, course_wide_css=course.course_wide_css, course_wide_js=course.course_wide_js,

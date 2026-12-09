@@ -136,6 +136,7 @@ class PackagingTest(ModuleStoreTestCase):
 
     def test_a_page_loads_the_catalogue_of_the_closest_released_language_and_has_its_direction(self):
         cases = [
+            ("az", 'lang="az" dir="ltr"', "en"),
             ("fr", 'lang="fr" dir="ltr"', "fr"),
             ("de", 'lang="de" dir="ltr"', "de-de"),
             ("ar", 'lang="ar" dir="rtl"', "en"),

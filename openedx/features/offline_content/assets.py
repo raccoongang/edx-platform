@@ -67,7 +67,7 @@ class AssetCollector:
     Collects the files of one archive of a course and rewrites the references to them.
 
     Course files are capped in size, each file and all of them in the archive; the platform's static files and block
-    resources are not. A file is read once, however many references name it and in whichever form.
+    resources are not.
 
     Attributes:
         files: the archive's files by member name.
@@ -100,6 +100,7 @@ class AssetCollector:
         pods = fragment.to_dict()
         pods["content"] = self._rewrite_html(pods["content"])
         pods["resources"] = [self._rewrite_resource(resource) for resource in pods["resources"]]
+
         return Fragment.from_dict(pods)
 
     def _rewrite_resource(self, resource: dict) -> dict:
@@ -108,8 +109,10 @@ class AssetCollector:
         """
         if resource["kind"] == "url":
             return {**resource, "data": self._rewrite(resource["data"]) or resource["data"]}
+
         if resource["mimetype"] == "text/css":
             return {**resource, "data": self._rewrite_urls(resource["data"], _CSS_URL)}
+
         return resource
 
     def _rewrite_html(self, html: str) -> str:
@@ -119,16 +122,21 @@ class AssetCollector:
         Markup in other attributes, which a block's script inserts (the problem's ``data-content``), is not parsed.
         """
         soup = BeautifulSoup(html, "html.parser")
+
         for tag in soup.find_all(True):
             for name in _URL_ATTRIBUTES:
                 if isinstance(value := tag.get(name), str):
                     tag[name] = self._rewrite(value, link=tag.name in _LINK_TAGS) or value
+
             if isinstance(srcset := tag.get("srcset"), str):
                 tag["srcset"] = self._rewrite_urls(srcset, _SRCSET_URL)
+
             if isinstance(style := tag.get("style"), str):
                 tag["style"] = self._rewrite_urls(style, _CSS_URL)
+
             if tag.name == "style" and tag.string:
                 tag.string = self._rewrite_urls(tag.string, _CSS_URL)
+
         return str(soup)
 
     def _rewrite_urls(self, text: str, pattern: re.Pattern, base: str = "") -> str:
@@ -184,8 +192,10 @@ class AssetCollector:
             reason = EXTERNAL
         else:
             rewritten, reason = None, UNRESOLVED
+
         if not link:
             self._skip(ref, reason)
+
         return rewritten
 
     def _collect_file(self, url: str) -> str | None:
@@ -198,10 +208,13 @@ class AssetCollector:
         if url.startswith(_RESOURCE_VIEW):
             block_type, _, uri = url.removeprefix(_RESOURCE_VIEW).partition("/")
             return self._block_resource(url, block_type, uri)
+
         if (name := _static_name(url)) is None:
             return self._course_asset(url, url)
+
         if (path := _normalised(unquote(name))) and (data := read_static(path)) is not None:
             return self._store(url, data, _extension(path))
+
         return self._course_asset(name, url)
 
     def _block_resource(self, url: str, block_type: str, uri: str) -> str | None:
@@ -215,6 +228,7 @@ class AssetCollector:
                 data = file.read()
         except (PluginMissingError, AmbiguousPluginError, DisallowedFileError, OSError):
             return self._skip(url, NOT_FOUND)
+
         return self._store(url, data, _extension(uri))
 
     def _course_asset(self, path: str, url: str) -> str | None:
@@ -225,6 +239,7 @@ class AssetCollector:
             key = StaticContent.get_asset_key_from_path(self.course_key, path.replace("+block/", "+block@", 1))
         except InvalidKeyError:
             return self._skip(url, NOT_FOUND)
+
         return self._once(key, self._read_course_asset, key, url)
 
     def _read_course_asset(self, key: AssetKey, url: str) -> str | None:
@@ -233,13 +248,18 @@ class AssetCollector:
         """
         if key.course_key != self.course_key:
             return self._skip(url, OTHER_COURSE)
+
         if key.block_id == course_code_library_asset_name():
             return self._skip(url, CODE_LIBRARY)
+
         if (content := contentstore().find(key, throw_on_not_found=False, as_stream=True)) is None:
             return self._skip(url, NOT_FOUND)
+
         if content.length > self.max_file_size:
             return self._skip(url, TOO_LARGE)
+
         data = content.copy_to_in_mem().data
+
         return self._store(url, data, _extension(key.block_id, content.content_type), capped=True)
 
     def _store(self, url: str, data: bytes, extension: str, *, capped: bool = False) -> str | None:
@@ -251,12 +271,17 @@ class AssetCollector:
         if extension == "css":
             css = self._rewrite_urls(data.decode(errors="surrogateescape"), _CSS_URL, base=url)
             data = css.encode(errors="surrogateescape")
+
         member = f"{_ASSETS}{hashlib.sha256(data).hexdigest()}.{extension}"
+
         if capped and member not in self.files:
             if len(data) > self._room:
                 return self._skip(url, ARCHIVE_FULL)
+
             self._room -= len(data)
+
         self.files[member] = data
+
         return member
 
     def _once(self, key: str | AssetKey, collect: Callable[..., str | None], *args) -> str | None:
@@ -266,6 +291,7 @@ class AssetCollector:
         if key not in self._members:
             self._members[key] = None
             self._members[key] = collect(*args)
+
         return self._members[key]
 
     def _skip(self, url: str, reason: str) -> None:
@@ -283,6 +309,7 @@ def _static_name(url: str) -> str | None:
     for prefix in (settings.STATIC_URL, "/static/"):
         if url.startswith(prefix):
             return url.removeprefix(prefix)
+
     return None
 
 
@@ -295,6 +322,7 @@ def read_static(path: str) -> bytes | None:
     for finder in finders.get_finders():
         if not isinstance(finder, XBlockPipelineFinder) and (found := finder.find(path)) and os.path.isfile(found):
             return Path(found).read_bytes()
+
     try:
         with staticfiles_storage.open(path) as file:
             return file.read()
@@ -307,6 +335,7 @@ def _normalised(path: str) -> str | None:
     Return ``path`` normalised, or None when it is absolute or leaves its root.
     """
     path = posixpath.normpath(path)
+
     return None if path.startswith("/") or path.partition("/")[0] == ".." else path
 
 
@@ -317,4 +346,5 @@ def _extension(name: str, content_type: str | None = None) -> str:
     for extension in (posixpath.splitext(name)[1], mimetypes.guess_extension(content_type or "") or ""):
         if _PLAIN_EXTENSION.fullmatch(extension):
             return extension[1:].lower()
+
     return "bin"

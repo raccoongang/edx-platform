@@ -14,7 +14,6 @@ from html import escape
 
 from attrs import Factory, frozen
 from django.conf import settings
-from django.utils import translation
 from web_fragments.fragment import Fragment
 
 from openedx.core.djangoapps.lang_pref.api import get_closest_released_language, released_languages
@@ -85,6 +84,7 @@ class Archive:
         The ZIP container is not hashed, so a different compressor does not change it.
         """
         members = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+
         return hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
 
     def to_zip(self) -> bytes:
@@ -92,12 +92,14 @@ class Archive:
         Return the ZIP of the members, sorted and with fixed times and permissions: the same members, the same bytes.
         """
         buffer = io.BytesIO()
+
         with zipfile.ZipFile(buffer, "w") as archive:
             for name in sorted(self.files):
                 info = zipfile.ZipInfo(name)  # dated 1980-01-01 00:00, never now
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o644 << 16
                 archive.writestr(info, self.files[name])
+
         return buffer.getvalue()
 
 
@@ -107,13 +109,13 @@ def build_shared_archive() -> Archive:
 
     Those are its released languages and the language a page falls back to. The files are read like the platform's
     static files of a block's archive and keep their static names. The archive is built once per process for the
-    languages it has, and again when they change: the static files change only with a deployment, which starts new
-    processes.
+    languages it has, and again when they change.
 
     Raises:
         MissingPlatformFile: when a file is not among the platform's static files.
     """
     languages = frozenset({language.code for language in released_languages()} | {_default_language()})
+
     return _build_shared_archive(languages)
 
 
@@ -123,10 +125,12 @@ def _build_shared_archive(languages: frozenset[str]) -> Archive:
     Build the shared archive with the catalogues of ``languages``. The cache keeps the last one built.
     """
     files = {}
+
     for name in (*PAGE_SCRIPTS, *map(CATALOGUE.format, sorted(languages))):
         if (data := read_static(name)) is None:
             raise MissingPlatformFile(name)
         files[name] = data
+
     return Archive(files)
 
 
@@ -144,11 +148,15 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
         MissingPlatformFile: when the shared archive does not have the page's catalogue.
     """
     course = Fragment()
+
     for url in rendering.course_wide_css:
         course.add_css_url(url)
+
     for url in rendering.course_wide_js:
         course.add_javascript_url(url)
+
     block = collector.collect(rendering.fragment)
+
     resources = [
         resource for resource in (*block.resources, *collector.collect(course).resources)
         if resource.mimetype in (_CSS, _JAVASCRIPT)
@@ -156,8 +164,10 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
     ]
 
     catalogue = CATALOGUE.format(get_closest_released_language(rendering.language) or _default_language())
+
     if catalogue not in shared.files:
         raise MissingPlatformFile(catalogue)
+
     root = f"../shared/{shared.content_hash}"
     platform = [f'<script src="{root}/{name}"></script>' for name in (catalogue, *PAGE_SCRIPTS)]
 
@@ -169,6 +179,7 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
         body=block.content,
         foot="\n".join(_tag(each) for each in resources if each.placement == "foot"),
     )
+
     return Archive({INDEX: page.encode(), **collector.files}, list(collector.skipped), shared.content_hash)
 
 
@@ -183,10 +194,7 @@ def _direction(language: str) -> str:
     """
     Return the direction of the text of ``language``, ``rtl`` or ``ltr``.
     """
-    try:
-        return "rtl" if translation.get_language_info(language)["bidi"] else "ltr"
-    except KeyError:  # a language Django does not know
-        return "ltr"
+    return "rtl" if language.split("-")[0] in settings.LANGUAGES_BIDI else "ltr"
 
 
 def _tag(resource) -> str:
@@ -194,6 +202,8 @@ def _tag(resource) -> str:
     Return the tag of a stylesheet or a script, given as a member name or as text.
     """
     url = resource.kind == "url"
+
     if resource.mimetype == _CSS:
         return f'<link rel="stylesheet" href="{resource.data}">' if url else f"<style>\n{resource.data}\n</style>"
+
     return f'<script src="{resource.data}"></script>' if url else f"<script>\n{resource.data}\n</script>"
