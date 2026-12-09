@@ -21,9 +21,11 @@ Enabling it
 
 Offline content is off until the course waffle flag ``offline_content.enable_offline_content`` is on for a course,
 site-wide or by an organisation or course override; ``toggles.py`` says which of the flag's settings count. A course
-also needs its *Mobile Course Available* setting. Every publish of an enabled course then queues one generation task
-on the CMS workers, which queues one task per block to render. ``OFFLINE_CONTENT_MAX_FILE_SIZE`` and
-``OFFLINE_CONTENT_MAX_ARCHIVE_SIZE`` (CMS settings) cap the course files an archive collects.
+also needs its *Mobile Course Available* setting. A publish of an enabled course then queues one generation task on
+the CMS workers ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless one for the course is queued and has not
+started (a key in the default cache says so); that task queues one task per block to render.
+``OFFLINE_CONTENT_MAX_FILE_SIZE`` and ``OFFLINE_CONTENT_MAX_ARCHIVE_SIZE`` (CMS settings) cap the course files an
+archive collects.
 
 Running the command
 -------------------

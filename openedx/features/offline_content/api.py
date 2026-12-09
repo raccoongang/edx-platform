@@ -11,6 +11,7 @@ from functools import partial
 from typing import NamedTuple
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
@@ -38,6 +39,10 @@ from .storage import shared_archive_path as _shared_archive_path
 from .toggles import is_offline_content_enabled as _is_offline_content_enabled
 
 log = logging.getLogger(__name__)
+
+#: Seconds the cache key of a queued course task outlives its delay. Shorter, a backlog lets each publish add a pass
+#: that re-enqueues every pending render; longer, a task the broker lost holds the course's publishes back longer.
+_QUEUE_WAIT = 60 * 60
 
 
 class _Leaf(NamedTuple):
@@ -173,6 +178,43 @@ def generate_course(course_key: CourseKey, rebuild: bool = False) -> PassResult:
     return PassResult(
         course_key, Outcome.DONE, supported=supported, unsupported=unsupported, removed=removed, to_render=len(render)
     )
+
+
+def enqueue_generation(course_key: CourseKey) -> None:
+    """
+    Enqueue the course task of ``course_key`` ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless a key in the
+    cache marks one queued (:data:`_QUEUE_WAIT`). A cache error enqueues; a failed enqueue removes the key.
+    """
+    from .tasks import generate_for_course  # the tasks module imports this one
+
+    key, delay = _queued_key(course_key), settings.OFFLINE_CONTENT_PUBLISH_DELAY
+
+    try:
+        queued = not cache.add(key, True, delay + _QUEUE_WAIT) and cache.get(key) is not None
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning("Offline content for %s: the cache is unavailable.", course_key, exc_info=True)
+        queued = False
+
+    if queued:
+        log.info("Offline content for %s: published; the queued generation covers it.", course_key)
+        return
+
+    try:
+        generate_for_course.apply_async([str(course_key)], countdown=delay)
+    except Exception:
+        _unmark_queued(course_key)
+        raise
+
+    log.info("Offline content for %s: published; generation enqueued in %d s.", course_key, delay)
+
+
+def generate_queued_course(course_key: CourseKey) -> PassResult:
+    """
+    Remove the key that marks ``course_key`` queued, then run its pass (:func:`generate_course`).
+    """
+    _unmark_queued(course_key)
+
+    return generate_course(course_key)
 
 
 def generate_block(usage_key: UsageKey) -> None:
@@ -399,6 +441,23 @@ def _enqueue_renders(usage_keys: list[UsageKey]) -> None:
 
     for usage_key in usage_keys:
         generate_for_block.delay(str(usage_key))
+
+
+def _queued_key(course_key: CourseKey) -> str:
+    """
+    Return the cache key that marks a course task of ``course_key`` queued and not started.
+    """
+    return f"offline_content.queued.{_blocks.canonical(course_key)}"
+
+
+def _unmark_queued(course_key: CourseKey) -> None:
+    """
+    Remove the key that marks a course task of ``course_key`` queued; a cache error is logged, not raised.
+    """
+    try:
+        cache.delete(_queued_key(course_key))
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning("Offline content for %s: the cache is unavailable.", course_key, exc_info=True)
 
 
 def _store_shared_archive(shared: _Archive) -> int:

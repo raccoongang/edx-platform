@@ -1369,6 +1369,11 @@ OFFLINE_CONTENT_MAX_FILE_SIZE = 20 * 1024 * 1024
 #   would take the archive over it is left out and recorded. A CMS worker holds an archive in memory twice while it
 #   builds it, as its files and as its ZIP, and a learner downloads the archive for one block.
 OFFLINE_CONTENT_MAX_ARCHIVE_SIZE = 50 * 1024 * 1024
+# .. setting_name: OFFLINE_CONTENT_PUBLISH_DELAY
+# .. setting_default: 30
+# .. setting_description: Seconds between a course's publish and its offline content generation task; the course's
+#   publishes in that time add no task. The default matches BLOCK_STRUCTURES_SETTINGS['COURSE_PUBLISH_TASK_DELAY'].
+OFFLINE_CONTENT_PUBLISH_DELAY = 30
 
 ################### Studio Search (beta), using Meilisearch ###################
 

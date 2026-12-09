@@ -1,7 +1,7 @@
 """
 Signal receivers of the offline content application, connected in ``apps.py``.
 """
-import logging
+from functools import partial
 
 from django.conf import settings
 from django.db import transaction
@@ -10,16 +10,14 @@ from opaque_keys.edx.keys import CourseKey
 
 from xmodule.modulestore.django import SignalHandler
 
-from ..tasks import generate_for_course
+from .. import api
 from ..toggles import is_offline_content_enabled
-
-log = logging.getLogger(__name__)
 
 
 @receiver(SignalHandler.course_published)
 def enqueue_generation_on_publish(sender, course_key: CourseKey, **kwargs):  # pylint: disable=unused-argument
     """
-    Enqueue one offline content generation task for a published course.
+    Enqueue the offline content generation of a published course after the commit (:func:`.api.enqueue_generation`).
 
     The receiver acts only in the CMS. The task checks that the course is available on mobile.
 
@@ -32,8 +30,4 @@ def enqueue_generation_on_publish(sender, course_key: CourseKey, **kwargs):  # p
     if not is_offline_content_enabled(course_key):
         return
 
-    def enqueue():
-        generate_for_course.delay(str(course_key))
-        log.info("Offline content for %s: published; generation enqueued.", course_key)
-
-    transaction.on_commit(enqueue)
+    transaction.on_commit(partial(api.enqueue_generation, course_key))
