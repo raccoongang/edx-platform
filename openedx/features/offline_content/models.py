@@ -1,10 +1,11 @@
 """
 The offline content manifest, private to the application: other code reads it through ``api.py``.
 
-One :class:`OfflineCourse` row per course holds the version of the course's offline content, and one
+One :class:`OfflineCourse` row per course holds the version of the course's offline content, one
 :class:`OfflineArchive` row per leaf block of a published course says whether the block has an offline archive,
-where it is located and what it contains. The mobile API reads these rows and compares the saved content against
-them. Every key column compares with case, as the modulestore does: keys that differ only in case are different keys.
+where it is located and what it contains, and one :class:`OfflineSharedArchive` row per shared archive says that it is
+in the storage. The mobile API reads these rows and compares the saved content against them. Every key column
+compares with case, as the modulestore does: keys that differ only in case are different keys.
 
 The models hold no logic: every read and write of them is in ``manifest.py``.
 """
@@ -28,6 +29,22 @@ class OfflineCourse(models.Model):
 
     def __str__(self) -> str:
         return str(self.course_key)
+
+
+class OfflineSharedArchive(models.Model):
+    """
+    A shared archive in the storage: the platform's scripts that the pages of block archives load.
+
+    The row is committed once its file is stored, and the file's name derives from ``content_hash``.
+
+    .. no_pii:
+    """
+    content_hash = models.CharField(max_length=64, unique=True, help_text="Hash of the archive's members.")
+    size = models.PositiveBigIntegerField(help_text="Archive size in bytes.")
+    created = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self) -> str:
+        return self.content_hash
 
 
 class OfflineArchive(TimeStampedModel):
@@ -94,6 +111,10 @@ class OfflineArchive(TimeStampedModel):
     )
     skipped_assets = models.JSONField(
         default=list, blank=True, help_text="Assets left out of the archive, with the reason."
+    )
+    shared_archive = models.ForeignKey(
+        OfflineSharedArchive, null=True, blank=True, on_delete=models.PROTECT,
+        help_text="The shared archive the archive's page loads the platform's scripts from.",
     )
 
     class Meta:

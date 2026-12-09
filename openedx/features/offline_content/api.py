@@ -7,9 +7,12 @@ import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from typing import NamedTuple
 
+from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from xblock.core import XBlock
 
@@ -20,9 +23,18 @@ from xmodule.modulestore.django import modulestore
 
 from . import blocks as _blocks
 from . import manifest as _manifest
+from .assets import AssetCollector as _AssetCollector
 from .data import GeneratedArchive, Outcome, PassResult
 from .models import OfflineArchive as _OfflineArchive
+from .packaging import Archive as _Archive
+from .packaging import build_archive as _build_archive
+from .packaging import build_shared_archive as _build_shared_archive
+from .rendering import Rendering as _Rendering
+from .rendering import render_content_view as _render_content_view
+from .storage import archive_path as _archive_path
 from .storage import delete_archive as _delete_archive
+from .storage import save_archive as _save_archive
+from .storage import shared_archive_path as _shared_archive_path
 from .toggles import is_offline_content_enabled as _is_offline_content_enabled
 
 log = logging.getLogger(__name__)
@@ -93,12 +105,16 @@ def get_generated_archives(usage_keys: Iterable[UsageKey]) -> dict[UsageKey, Gen
     return {archive.usage_key: archive for archive in _manifest.generated_archives(usage_keys)}
 
 
-def generate_course(course_key: CourseKey) -> PassResult:
+def generate_course(course_key: CourseKey, rebuild: bool = False) -> PassResult:
     """
-    Bring the manifest of ``course_key`` in line with its published branch.
+    Bring the manifest of ``course_key`` in line with its published branch and enqueue the renders it needs.
 
-    A course not found loses its rows. Leaves to render are counted, not changed: an out-of-date archive is served
-    until rebuilt.
+    A course not found loses its rows. Each leaf to render gets a block task of its own (:func:`generate_block`),
+    enqueued once the pass commits; an out-of-date archive is served until rebuilt.
+
+    Arguments:
+        rebuild: whether to render every leaf whose type has ``content_view``, whatever its row says: a change of the
+            platform or of a block package shows in neither publish times nor settings.
     """
     course_key = _blocks.canonical(course_key)
 
@@ -126,13 +142,13 @@ def generate_course(course_key: CourseKey) -> PassResult:
             return _left_published_again(course_key, "left to the next pass")
 
         rows = _manifest.archive_rows(course_id)
-        new, promote, demote, to_render = [], [], [], 0
+        new, promote, demote, render = [], [], [], []
 
         for leaf in course.leaves:
             row = rows.pop(leaf.usage_key, None)
 
-            if leaf.supported and _needs_render(leaf, row):
-                to_render += 1
+            if leaf.supported and (rebuild or _needs_render(leaf, row)):
+                render.append(leaf.usage_key)
 
             if row is None:
                 new.append((leaf.usage_key, leaf.supported))
@@ -144,18 +160,67 @@ def generate_course(course_key: CourseKey) -> PassResult:
                 demote.append(row)
 
         removed = _apply_changes(course_key, course_id, removals=rows.values(), new=new, promote=promote, demote=demote)
+        transaction.on_commit(partial(_enqueue_renders, render))
 
     supported = sum(leaf.supported for leaf in course.leaves)
     unsupported = len(course.leaves) - supported
 
     log.info(
         "Offline content for %s: %d supported, %d unsupported, %d removed, %d to render.",
-        course_key, supported, unsupported, removed, to_render,
+        course_key, supported, unsupported, removed, len(render),
     )
 
     return PassResult(
-        course_key, Outcome.DONE, supported=supported, unsupported=unsupported, removed=removed, to_render=to_render
+        course_key, Outcome.DONE, supported=supported, unsupported=unsupported, removed=removed, to_render=len(render)
     )
+
+
+def generate_block(usage_key: UsageKey) -> None:
+    """
+    Build and store the archive of the published block ``usage_key`` and record it on the block's row.
+
+    Nothing happens when offline content is disabled for the course, the block has no row (only a pass adds rows) or
+    the course is not available on mobile. A block that declines, or that not every learner may see, is recorded
+    unsupported with the reason. When the render, the files or the packaging fail, a pending or failed row is recorded
+    failed and any other row is kept. An archive whose content is the row's keeps its file, path and generation time,
+    which the mobile applications compare.
+    """
+    usage_key = _blocks.canonical(usage_key)
+    course_key = usage_key.course_key
+
+    if not _is_offline_content_enabled(course_key) or _manifest.archive_row(usage_key) is None:
+        log.info("Offline content for %s: disabled or no row; nothing rendered.", usage_key)
+        return
+
+    try:
+        collector = _AssetCollector(
+            course_key, max_file_size=settings.OFFLINE_CONTENT_MAX_FILE_SIZE,
+            max_archive_size=settings.OFFLINE_CONTENT_MAX_ARCHIVE_SIZE,
+        )
+        rendering = _render_content_view(usage_key, collector.lookup_asset_url)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        _record_failure(course_key, usage_key, error)
+        return
+
+    if not rendering.mobile_available:
+        log.info("Offline content for %s: not available on mobile; nothing generated.", usage_key)
+        return
+
+    if rendering.unsupported:
+        declined = {"status": _OfflineArchive.Status.UNSUPPORTED, "detail": rendering.unsupported}
+        _write(course_key, usage_key, rendering, {**declined, **_manifest.NO_ARCHIVE})
+        return
+
+    try:
+        shared = _build_shared_archive()
+        archive = _build_archive(rendering, collector, shared)
+        data = archive.to_zip()
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        _record_failure(course_key, usage_key, error)
+        return
+
+    fields = {"skipped_assets": archive.skipped, "shared_archive_id": _store_shared_archive(shared)}
+    _write(course_key, usage_key, rendering, fields, archive, data)
 
 
 def prune_course(course_key: CourseKey) -> PassResult:
@@ -311,7 +376,7 @@ def _published_course(course_key: CourseKey) -> _Course | None:
 
 def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
     """
-    Return whether a later step renders ``leaf``.
+    Return whether the pass renders ``leaf``.
 
     Arguments:
         leaf: a leaf whose type has ``content_view``.
@@ -324,6 +389,100 @@ def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
         return True
 
     return row.built_on < leaf.published_on or row.built_with_inherited_settings != leaf.settings_hash
+
+
+def _enqueue_renders(usage_keys: list[UsageKey]) -> None:
+    """
+    Enqueue a block task for each block of ``usage_keys``.
+    """
+    from .tasks import generate_for_block  # the tasks module imports this one
+
+    for usage_key in usage_keys:
+        generate_for_block.delay(str(usage_key))
+
+
+def _store_shared_archive(shared: _Archive) -> int:
+    """
+    Return the id of the row of the shared archive ``shared``, storing the archive first when it has none.
+
+    Tasks that store it at once write one file, which the first writes and the others keep, and one row.
+    """
+    if (shared_id := _manifest.shared_archive_id(shared.content_hash)) is None:
+        size = _save_archive(_shared_archive_path(shared.content_hash), shared.to_zip())
+        shared_id = _manifest.add_shared_archive(shared.content_hash, size)
+
+    return shared_id
+
+
+def _record_failure(course_key: CourseKey, usage_key: UsageKey, error: Exception) -> None:
+    """
+    Log that the archive of ``usage_key`` could not be built, and record ``error`` on its row when the row is pending
+    or failed; any other row is kept.
+
+    It is called while ``error`` is handled, for the log to have its traceback.
+    """
+    with transaction.atomic():
+        _manifest.lock_course(course_key)
+        row = _manifest.archive_row(usage_key)
+
+        recorded = row is not None and row.status in (_OfflineArchive.Status.PENDING, _OfflineArchive.Status.FAILED)
+
+        if recorded:
+            failed = {"status": _OfflineArchive.Status.FAILED, "detail": f"{type(error).__name__}: {error}"}
+            _manifest.update_archive(row.pk, **failed)
+
+    log.exception(
+        "Offline content for %s: the archive could not be built%s.", usage_key, "" if recorded else "; its row is kept"
+    )
+
+
+def _write(
+    course_key: CourseKey, usage_key: UsageKey, rendering: _Rendering, fields: dict, archive: _Archive | None = None,
+    data: bytes = b"",
+) -> None:
+    """
+    Record ``rendering`` and ``fields`` on the row of ``usage_key``, read again under the course's lock, unless the row
+    is gone or holds a later build.
+
+    A rendered ``archive`` is stored before the lock is taken, and again under it when a cleanup removed it meanwhile.
+    One whose name is the row's keeps the row's name, size and generation time. The course's version moves when the
+    row's archive changes, and the file the write leaves unused is deleted after the commit.
+    """
+    path = "" if archive is None else _archive_path(usage_key, archive.content_hash)
+
+    if path:
+        _save_archive(path, data)
+
+    with transaction.atomic():
+        course_id = _manifest.lock_course(course_key)
+        row = _manifest.archive_row(usage_key)
+        built_on = rendering.built_on
+
+        if row is None or (None not in (row.built_on, built_on) and row.built_on > built_on):
+            log.info("Offline content for %s: the row is gone or holds a later build; nothing written.", usage_key)
+            unused = path
+        else:
+            fields = {**fields, "built_on": built_on, "built_with_inherited_settings": rendering.settings_hash}
+
+            if path:
+                size = _save_archive(path, data)  # a cleanup may have deleted it before the lock was taken
+
+                if path != row.path:  # new content: the path derives from the content hash
+                    fields.update(
+                        status=_OfflineArchive.Status.GENERATED, detail="", path=path,
+                        content_hash=archive.content_hash, size=size, generated_at=timezone.now(),
+                    )
+
+            _manifest.update_archive(row.pk, **fields)
+            log.info("Offline content for %s: %s.", usage_key, fields.get("status", row.status))
+            unused = ""
+
+            if fields.get("path", row.path) != row.path:
+                _manifest.move_version(course_id)
+                unused = row.path
+
+        if unused:
+            transaction.on_commit(partial(_delete_archives, course_key, [(usage_key, unused)]))
 
 
 def _published_version(course_key: CourseKey) -> str:
@@ -405,23 +564,29 @@ def _apply_changes(
     _manifest.apply_changes(course_id, new=new, promote=promote, demote=demote, removals=removals)
 
     # Removal part
-    paths = [row.path for row in (*demote, *removals) if row.status == _OfflineArchive.Status.GENERATED]
-    if paths:
+    generated = _OfflineArchive.Status.GENERATED
+    archives = [(row.usage_key, row.path) for row in (*demote, *removals) if row.status == generated]
+    if archives:
         _manifest.move_version(course_id)
-        transaction.on_commit(lambda: _delete_archives(course_key, paths))
+        transaction.on_commit(partial(_delete_archives, course_key, archives))
 
     return len(removals)
 
 
-def _delete_archives(course_key: CourseKey, paths: list[str]) -> None:
+def _delete_archives(course_key: CourseKey, archives: list[tuple[UsageKey, str]]) -> None:
     """
-    Delete the archives under ``paths``, each on its own.
+    Delete each archive, given as its block and its path, unless the block's row points at it.
 
-    One that fails is logged and left behind.
+    Each check and delete runs under the course's lock, under which a writer stores its file again before it points a
+    row at it, so no file a row points at, or comes to, is deleted. One that fails is logged and left behind.
     """
-    for path in paths:
+    for usage_key, path in archives:
         try:
-            _delete_archive(path)
+            with transaction.atomic():
+                _manifest.lock_course(course_key)
+
+                if not _manifest.points_at(usage_key, path):
+                    _delete_archive(path)
         except Exception:  # pylint: disable=broad-exception-caught
             log.exception(
                 "Offline content for %s: the archive %s could not be deleted and is left behind.", course_key, path

@@ -3,7 +3,8 @@ Every read and write of the offline content manifest (``models.py``).
 
 Every write to a course's archive rows runs in a transaction that has taken the course's lock (:func:`lock_course`)
 first, before any archive row: writers of one course run one at a time, never wait on each other's rows in opposite
-orders, and what a writer reads after taking the lock is what it writes against.
+orders, and what a writer reads after taking the lock is what it writes against. A block task renders before it
+takes the lock and reads its row again under it.
 """
 from collections.abc import Collection, Iterable
 from datetime import datetime
@@ -15,22 +16,27 @@ from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 
 from .data import GeneratedArchive
-from .models import OfflineArchive, OfflineCourse
+from .models import OfflineArchive, OfflineCourse, OfflineSharedArchive
 
 # Rows per statement of the row operations, and course keys per page when courses are listed
 BATCH_SIZE = 1000
 
+#: The fields of a row without an archive.
+NO_ARCHIVE = {
+    "path": "",
+    "content_hash": "",
+    "size": 0,
+    "generated_at": None,
+    "skipped_assets": [],
+    "shared_archive_id": None,
+}
 # The fields of a bare row, the row of a block whose type has no ``content_view``: no reason, no build, no archive.
 _BARE = {
     "status": OfflineArchive.Status.UNSUPPORTED,
     "detail": "",
     "built_on": None,
     "built_with_inherited_settings": "",
-    "path": "",
-    "content_hash": "",
-    "size": 0,
-    "generated_at": None,
-    "skipped_assets": [],
+    **NO_ARCHIVE,
 }
 
 
@@ -127,6 +133,49 @@ def archive_rows(course_id: int) -> dict[UsageKey, ArchiveRow]:
     rows = OfflineArchive.objects.filter(course_id=course_id).values_list(*ArchiveRow._fields)
 
     return {row.usage_key: row for row in map(ArchiveRow._make, rows.iterator())}
+
+
+def archive_row(usage_key: UsageKey) -> ArchiveRow | None:
+    """
+    Return the archive row of ``usage_key``, or None when it has none.
+    """
+    row = OfflineArchive.objects.filter(usage_key=usage_key).values_list(*ArchiveRow._fields).first()
+
+    return None if row is None else ArchiveRow._make(row)
+
+
+def update_archive(pk: int, **fields) -> None:
+    """
+    Write ``fields`` to the archive row ``pk``.
+
+    It must run under the course's lock (:func:`lock_course`), with the row read under it.
+    """
+    OfflineArchive.objects.filter(pk=pk).update(modified=timezone.now(), **fields)
+
+
+def points_at(usage_key: UsageKey, path: str) -> bool:
+    """
+    Return whether the archive row of ``usage_key`` points at ``path``.
+
+    An archive is named after its block, so no other row can.
+    """
+    return OfflineArchive.objects.filter(usage_key=usage_key, path=path).exists()
+
+
+def shared_archive_id(content_hash: str) -> int | None:
+    """
+    Return the id of the row of the shared archive ``content_hash``, or None when it has none.
+    """
+    return OfflineSharedArchive.objects.filter(content_hash=content_hash).values_list("pk", flat=True).first()
+
+
+def add_shared_archive(content_hash: str, size: int) -> int:
+    """
+    Return the id of the row of the shared archive ``content_hash``, inserted when it has none.
+
+    A row another task inserted meanwhile is found, not inserted again.
+    """
+    return OfflineSharedArchive.objects.get_or_create(content_hash=content_hash, defaults={"size": size})[0].pk
 
 
 def apply_changes(

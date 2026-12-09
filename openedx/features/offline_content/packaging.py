@@ -9,7 +9,7 @@ import hashlib
 import io
 import json
 import zipfile
-from functools import cached_property
+from functools import cached_property, lru_cache
 from html import escape
 
 from attrs import Factory, frozen
@@ -103,15 +103,25 @@ class Archive:
 
 def build_shared_archive() -> Archive:
     """
-    Build the shared archive: the page scripts and the translation catalogues of the languages the platform offers.
+    Return the shared archive: the page scripts and the translation catalogues of the languages the platform offers.
 
     Those are its released languages and the language a page falls back to. The files are read like the platform's
-    static files of a block's archive and keep their static names.
+    static files of a block's archive and keep their static names. The archive is built once per process for the
+    languages it has, and again when they change: the static files change only with a deployment, which starts new
+    processes.
 
     Raises:
         MissingPlatformFile: when a file is not among the platform's static files.
     """
-    languages = {language.code for language in released_languages()} | {_default_language()}
+    languages = frozenset({language.code for language in released_languages()} | {_default_language()})
+    return _build_shared_archive(languages)
+
+
+@lru_cache(maxsize=1)
+def _build_shared_archive(languages: frozenset[str]) -> Archive:
+    """
+    Build the shared archive with the catalogues of ``languages``. The cache keeps the last one built.
+    """
     files = {}
     for name in (*PAGE_SCRIPTS, *map(CATALOGUE.format, sorted(languages))):
         if (data := read_static(name)) is None:

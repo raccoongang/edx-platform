@@ -1,5 +1,5 @@
 """
-Tests of the publish receiver, reached through the signal, and of the generation task.
+Tests of the publish receiver, reached through the signal, and of the generation tasks.
 
 This module does not import the receiver: ``apps.py`` connects it, and an import here would connect it too.
 """
@@ -14,7 +14,8 @@ from xmodule.modulestore.django import SignalHandler
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
-from ..tasks import generate_for_course
+from .. import api
+from ..tasks import generate_for_block, generate_for_course
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase, canonical
 
@@ -89,7 +90,7 @@ class PublishReceiverTest(ModuleStoreTestCase):
 @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
 class GenerationTaskTest(OfflineContentTestCase):
     """
-    The task runs the pass for its course.
+    The course task runs the pass for its course, the block task the generation of its block.
     """
 
     def test_task_runs_the_pass_for_its_course(self):
@@ -97,3 +98,9 @@ class GenerationTaskTest(OfflineContentTestCase):
 
         assert result.successful()
         assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
+
+    def test_block_task_generates_its_block(self):
+        with mock.patch.object(api, "generate_block") as generate:
+            generate_for_block.apply(args=[str(self.first.location)])
+
+        generate.assert_called_once_with(self.first.location)

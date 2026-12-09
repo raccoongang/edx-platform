@@ -12,7 +12,7 @@ from django.test import override_settings
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
-from .. import api
+from .. import api, packaging
 from ..models import OfflineArchive
 from ..storage import get_archive_storage
 
@@ -39,6 +39,13 @@ def row_locks_in_sql():
     with mock.patch.object(connection.features, "has_select_for_update", True), \
             mock.patch.object(connection.ops, "for_update_sql", return_value=FOR_UPDATE):
         yield
+
+
+def forget_the_shared_archive():
+    """
+    Make the next shared archive be built from the static files of the test, not taken from the process's cache.
+    """
+    packaging._build_shared_archive.cache_clear()  # pylint: disable=protected-access
 
 
 class OfflineContentTestCase(ModuleStoreTestCase):

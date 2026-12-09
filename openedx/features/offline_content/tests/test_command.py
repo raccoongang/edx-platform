@@ -10,13 +10,16 @@ from django.test import override_settings
 from edx_django_utils.cache import RequestCache
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey
+from xblock.core import XBlock
 
-from xmodule.modulestore.tests.factories import CourseFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
 from .. import api, manifest
 from ..data import Outcome, PassResult
-from ..models import OfflineCourse
+from ..models import OfflineArchive, OfflineCourse
+from ..tasks import generate_for_block
 from ..toggles import ENABLE_OFFLINE_CONTENT
+from .test_api import OfflineCapableBlock
 from .utils import OfflineContentTestCase
 
 
@@ -40,6 +43,26 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
 
         assert len(self.rows()) == 3
         assert f"{self.course_key}: 0 supported, 3 unsupported, 0 removed, 0 to render" in output
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
+    def test_rebuild_renders_every_supported_leaf_whatever_its_row_says(self):
+        BlockFactory.create(parent=self.vertical, category="offline_capable")
+        self.run_command("--course", str(self.course_key))
+        published = api._published_course(self.course_key)  # pylint: disable=protected-access
+        leaf = next(leaf for leaf in published.leaves if leaf.supported)
+        OfflineArchive.objects.filter(usage_key=leaf.usage_key).update(  # declined by a render of this version
+            status=OfflineArchive.Status.UNSUPPORTED, detail="declined", built_on=leaf.published_on,
+            built_with_inherited_settings=leaf.settings_hash,
+        )
+
+        with mock.patch.object(generate_for_block, "delay") as delay:
+            output = self.commit(self.run_command, "--course", str(self.course_key))
+            rebuilt = self.commit(self.run_command, "--course", str(self.course_key), "--rebuild")
+
+        assert output.endswith(": 1 supported, 3 unsupported, 0 removed, 0 to render\n")
+        assert rebuilt.endswith(": 1 supported, 3 unsupported, 0 removed, 1 to render\n")
+        delay.assert_called_once_with(str(leaf.usage_key))
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_reports_a_course_that_is_not_found(self):
@@ -69,10 +92,10 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         other_key = CourseFactory.create(mobile_available=True).id
         generate = api.generate_course
 
-        def fail_the_other(course_key):
+        def fail_the_other(course_key, rebuild):
             if course_key == other_key:
                 raise OSError("storage")
-            return generate(course_key)
+            return generate(course_key, rebuild)
 
         with mock.patch.object(api, "generate_course", side_effect=fail_the_other), \
                 pytest.raises(CommandError) as error:

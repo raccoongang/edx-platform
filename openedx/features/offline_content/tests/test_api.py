@@ -27,6 +27,7 @@ from .. import api, blocks, manifest
 from ..data import GeneratedArchive, Outcome, PassResult
 from ..models import OfflineArchive, OfflineCourse
 from ..storage import get_archive_storage
+from ..tasks import generate_for_block
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import FOR_UPDATE, INCAPABLE_BLOCK_TYPE, OfflineContentTestCase, canonical, row_locks_in_sql
 
@@ -298,10 +299,12 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert row.modified > before.modified
 
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
-    def test_the_render_list_holds_new_pending_failed_and_out_of_date_rows_and_changes_none(self):
+    def test_the_render_list_holds_new_pending_failed_and_out_of_date_rows_changes_none_and_is_enqueued(self):
         capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
-        with self.assertLogs(api.log, "INFO") as logs:
+        delay = self.enterContext(mock.patch.object(generate_for_block, "delay"))
+        with self.assertLogs(api.log, "INFO") as logs, self.captureOnCommitCallbacks(execute=True):
             assert api.generate_course(self.course_key).to_render == 1  # a new row; the three bare rows, never
+            delay.assert_not_called()  # until the pass commits
         assert logs.records[-1].getMessage().endswith(": 1 supported, 3 unsupported, 0 removed, 1 to render.")
         published = api._published_course(self.course_key)  # pylint: disable=protected-access
         leaf = next(leaf for leaf in published.leaves if leaf.supported)
@@ -324,10 +327,12 @@ class GenerateCourseTest(OfflineContentTestCase):
             with self.subTest(name):
                 fields = {"detail": "", "path": "", "built_on": None, "built_with_inherited_settings": "", **case}
                 OfflineArchive.objects.filter(pk=row.pk).update(**fields)
+                delay.reset_mock()
 
                 result = self.commit(api.generate_course, self.course_key)
 
                 assert result.to_render == listed
+                assert delay.call_args_list == [mock.call(str(canonical(capable)))] * listed
                 assert OfflineArchive.objects.values(*fields).get(pk=row.pk) == fields
         assert get_archive_storage().exists(path)
 

@@ -53,7 +53,7 @@ class PassResult:
         supported: how many published leaf blocks have a type with ``content_view``.
         unsupported: how many have a type without it.
         removed: how many rows were removed.
-        to_render: how many supported leaf blocks a later step renders.
+        to_render: how many supported leaf blocks the pass enqueued a render for.
     """
     course_key: CourseKey
     outcome: Outcome

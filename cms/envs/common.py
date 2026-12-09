@@ -1354,6 +1354,22 @@ SPECTACULAR_SETTINGS = {
     'REDOC_DIST': 'SIDECAR',
 }
 
+############################## Offline content ##############################
+
+# .. setting_name: OFFLINE_CONTENT_MAX_FILE_SIZE
+# .. setting_default: 20 * 1024 * 1024
+# .. setting_description: The largest course file, in bytes, that the offline archive of a block collects; a larger
+#   one is left out of the archive and recorded as too large. The default covers Studio's default upload limit for
+#   course files (MAX_ASSET_UPLOAD_FILE_SIZE_IN_MB), so only a file imported with a course goes over it. The
+#   platform's static files and the resources of blocks are not capped.
+OFFLINE_CONTENT_MAX_FILE_SIZE = 20 * 1024 * 1024
+# .. setting_name: OFFLINE_CONTENT_MAX_ARCHIVE_SIZE
+# .. setting_default: 50 * 1024 * 1024
+# .. setting_description: The most bytes of course files that the offline archive of a block collects; a file that
+#   would take the archive over it is left out and recorded. A CMS worker holds an archive in memory twice while it
+#   builds it, as its files and as its ZIP, and a learner downloads the archive for one block.
+OFFLINE_CONTENT_MAX_ARCHIVE_SIZE = 50 * 1024 * 1024
+
 ################### Studio Search (beta), using Meilisearch ###################
 
 # Enable Studio search features (powered by Meilisearch) (beta, off by default)

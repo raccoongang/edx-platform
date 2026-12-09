@@ -21,6 +21,7 @@ from ..assets import EXTERNAL, AssetCollector
 from ..packaging import INDEX, Archive, MissingPlatformFile, build_archive, build_shared_archive
 from ..rendering import RUNTIME_CLASS, Rendering
 from .test_assets import PNG, member, skipped
+from .utils import forget_the_shared_archive
 
 #: The scripts a page loads from the shared archive after its catalogue, in order. The last is the application's own.
 PAGE_SCRIPTS = (
@@ -63,6 +64,7 @@ class PackagingTest(ModuleStoreTestCase):
         DarkLangConfig.objects.create(released_languages="fr,de-de", enabled=True)
         self.course_key = CourseFactory.create().id
         self.collector = AssetCollector(self.course_key, max_file_size=100, max_archive_size=100)
+        forget_the_shared_archive()
         self.shared = build_shared_archive()
 
     def write(self, name, data):
@@ -152,6 +154,13 @@ class PackagingTest(ModuleStoreTestCase):
         assert set(self.shared.files) == {*PAGE_SCRIPTS, *map(CATALOGUE.format, ("en", "fr", "de-de"))}
         assert self.shared.files[PAGE_SCRIPTS[0]] == f"/* {PAGE_SCRIPTS[0]} */".encode()
         assert build_shared_archive().content_hash == self.shared.content_hash
+
+    def test_the_shared_archive_is_built_once_and_again_when_the_released_languages_change(self):
+        assert build_shared_archive() is self.shared
+
+        DarkLangConfig.objects.create(released_languages="fr", enabled=True)
+
+        assert set(self.shared.files) - set(build_shared_archive().files) == {CATALOGUE.format("de-de")}
 
     def test_a_file_of_the_shared_archive_missing_from_the_platform_raises(self):
         DarkLangConfig.objects.create(released_languages="fr,de-de,ar", enabled=True)

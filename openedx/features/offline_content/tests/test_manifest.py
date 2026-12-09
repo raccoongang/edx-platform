@@ -12,7 +12,7 @@ from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey
 
 from .. import api, manifest
-from ..models import OfflineArchive, OfflineCourse
+from ..models import OfflineArchive, OfflineCourse, OfflineSharedArchive
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase, canonical
 
@@ -80,6 +80,7 @@ class ApplyChangesTest(OfflineContentTestCase):
         OfflineArchive.objects.filter(usage_key=demoted).update(
             status="generated", detail="d", path="p.zip", content_hash="c" * 64, size=3, generated_at=earlier,
             built_on=earlier, built_with_inherited_settings="s" * 64, skipped_assets=[{"url": "a.png"}],
+            shared_archive=OfflineSharedArchive.objects.create(content_hash="h" * 64, size=1),
         )
         rows = manifest.archive_rows(self.course_id)
         before = {row["usage_key"]: row for row in OfflineArchive.objects.values()}
@@ -89,7 +90,7 @@ class ApplyChangesTest(OfflineContentTestCase):
         after = {row["usage_key"]: row for row in OfflineArchive.objects.values()}
         bare = {
             "status": "unsupported", "detail": "", "path": "", "content_hash": "", "size": 0, "generated_at": None,
-            "built_on": None, "built_with_inherited_settings": "", "skipped_assets": [],
+            "built_on": None, "built_with_inherited_settings": "", "skipped_assets": [], "shared_archive_id": None,
         }
         assert after[promoted] == {**before[promoted], "status": "pending", "modified": after[promoted]["modified"]}
         assert after[demoted] == {**before[demoted], **bare, "modified": after[demoted]["modified"]}

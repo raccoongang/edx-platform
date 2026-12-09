@@ -3,15 +3,18 @@ Generate or prune offline content from the command line.
 
 Invoke it from the Studio (CMS) process::
 
-    python manage.py cms generate_offline_content --course course-v1:Org+Course+Run [--course ...]
+    python manage.py cms generate_offline_content --course course-v1:Org+Course+Run [--course ...] [--rebuild]
     python manage.py cms generate_offline_content --all [--start-after course-v1:Org+Course+Run]
     python manage.py cms generate_offline_content --all --prune
 
-Generation runs in this process and prints one line per course. Courses with offline content disabled or not
-available on mobile are skipped. Generation does not go through the platform's ``simulate_publish``, which only
-sends the publish signal for tasks to pick up: this command reports each course and exits with an error when one
-fails, resumes with ``--start-after``, and never lists the whole catalogue with ``get_course_summaries``.
+The generation pass of each course runs in this process and prints one line per course; the renders of the
+course's blocks it enqueues run on the CMS workers. Courses with offline content disabled or not available on mobile
+are skipped. Generation does not go through the platform's ``simulate_publish``, which only sends the publish signal
+for tasks to pick up: this command reports each course and exits with an error when one fails, resumes with
+``--start-after``, and never lists the whole catalogue with ``get_course_summaries``.
 
+``--rebuild`` renders every block whose type has ``content_view`` again, whatever its row says: after an upgrade
+of the platform or of a block package, which changes archives without a publish.
 ``--prune`` removes manifest rows and archives instead of generating: all of a course's rows when offline
 content is disabled for it, it is not available on mobile or it no longer exists, otherwise those of blocks
 that are no longer published.
@@ -56,7 +59,12 @@ class Command(BaseCommand):
             "--start-after", metavar="COURSE_KEY",
             help="With --all: begin after this course, the last one an interrupted run printed.",
         )
-        parser.add_argument(
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--rebuild", action="store_true",
+            help="Render every block whose type has content_view again, whatever its row says.",
+        )
+        mode.add_argument(
             "--prune", action="store_true",
             help="Remove manifest rows and archives that must no longer exist instead of generating.",
         )
@@ -71,7 +79,7 @@ class Command(BaseCommand):
         failed, first_failed = 0, []
         for course_key in self._course_keys(options):
             try:
-                self.stdout.write(f"{course_key}: {self._process(course_key, options['prune'])}")
+                self.stdout.write(f"{course_key}: {self._process(course_key, options['prune'], options['rebuild'])}")
             except Exception:  # pylint: disable=broad-exception-caught
                 log.exception("Offline content for %s: failed.", course_key)
                 self.stderr.write(f"{course_key}: failed")
@@ -88,11 +96,11 @@ class Command(BaseCommand):
             raise CommandError(f"Offline content failed for {failed} course(s): {keys}")
 
     @staticmethod
-    def _process(course_key: CourseKey, prune: bool) -> str:
+    def _process(course_key: CourseKey, prune: bool, rebuild: bool) -> str:
         """
         Generate or prune ``course_key`` and return what to print for it.
         """
-        result = api.prune_course(course_key) if prune else api.generate_course(course_key)
+        result = api.prune_course(course_key) if prune else api.generate_course(course_key, rebuild)
         removed = f"removed {result.removed} row(s)"
         skipped = removed if prune else "skipped"  # what a prune removes, a generation pass skips
 
