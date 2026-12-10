@@ -25,4 +25,9 @@ class Migration(migrations.Migration):
             name='shared_archive',
             field=models.ForeignKey(blank=True, help_text="The shared archive the archive's page loads the platform's scripts from.", null=True, on_delete=django.db.models.deletion.PROTECT, to='offline_content.offlinesharedarchive'),
         ),
+        migrations.AlterField(
+            model_name='offlinearchive',
+            name='built_on',
+            field=models.DateTimeField(blank=True, help_text='Latest publish time of the block and the blocks it inherits from, in the version the archive was built from or declined. Empty while the row is pending and for block types without content_view.', null=True),
+        ),
     ]

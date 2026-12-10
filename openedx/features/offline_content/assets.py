@@ -52,7 +52,7 @@ _COURSE_ASSET_URLS = ("/asset-v1:", "/c4x/")
 #: The path of the platform's resource view, one form of ``runtime.local_resource_url``.
 _RESOURCE_VIEW = "/xblock/resource/"
 #: The URL of a ``srcset`` candidate: whitespace ends it, and the commas before that separate it from the next one.
-_SRCSET_URL = re.compile(r"(?P<head>(?:^|,)\s*)(?P<url>[^\s,]\S*?)(?=,*(?:\s|$))")
+_SRCSET_URL = re.compile(r"(?P<head>(?:^|,)\s*)(?P<url>[^\s,]\S*(?<!,))")
 #: A stylesheet reference, ``url(...)`` or ``@import "..."``: a quoted one ends at its quote, another at ``)``.
 _CSS_URL = re.compile(
     r"""(?P<head>(?:url\(|@import)\s*(?P<quote>['"])?)(?P<url>(?(quote)(?:(?!(?P=quote)).)*|[^\s()'"]+))"""

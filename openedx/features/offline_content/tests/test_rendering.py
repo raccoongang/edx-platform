@@ -112,20 +112,19 @@ class RenderContentViewTest(OfflineContentTestCase):
 
     @with_probe
     def test_a_render_gives_the_wrapped_fragment_and_what_its_page_needs(self):
-        self.update(self.course.location, course_wide_css=["/static/course.css"], course_wide_js=["/static/course.js"])
         key = self.probe(display_name="Probe", data='<img src="/static/pic.png">')
+        self.update(self.course.location, course_wide_css=["/static/course.css"], course_wide_js=["/static/course.js"])
 
         result = render_content_view(key, lookup)
 
         content = result.fragment.content
         assert f'data-runtime-class="{RUNTIME_CLASS}"' in content
-        assert f'data-request-token="{result.request_token}"' in content
         assert 'src="assets/pic.png"' in content
         assert escape('src="assets/pic.png"') in content
         assert 'data-user="None"' in content
         assert (result.display_name, result.language, result.unsupported) == ("Probe", settings.LANGUAGE_CODE, "")
         assert (result.course_wide_css, result.course_wide_js) == (("/static/course.css",), ("/static/course.js",))
-        assert result.built_on == self.store.get_item(key).published_on
+        assert result.built_on == self.store.get_course(self.course_key).published_on  # the latest, after the block's
         assert result.mobile_available
         self.make_unavailable_on_mobile()
         assert not render_content_view(key, lookup).mobile_available
@@ -139,7 +138,7 @@ class RenderContentViewTest(OfflineContentTestCase):
 
         content = render_content_view(key, lookup).fragment.content
 
-        for link in (f'href="/courses/{self.course_key}/info"',
+        for link in (f'href="https://learn.example.org/courses/{self.course_key}/info"',
                      f'href="https://learn.example.org/courses/{self.course_key}/jump_to_id/unit"'):
             assert link in content
             assert escape(link) in content

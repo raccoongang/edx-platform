@@ -10,6 +10,7 @@ from datetime import datetime
 from functools import partial
 from typing import NamedTuple
 
+from celery import Task
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
@@ -40,8 +41,8 @@ from .toggles import is_offline_content_enabled as _is_offline_content_enabled
 
 log = logging.getLogger(__name__)
 
-#: Seconds the cache key of a queued course task outlives its delay. Shorter, a backlog lets each publish add a pass
-#: that re-enqueues every pending render; longer, a task the broker lost holds the course's publishes back longer.
+#: Seconds the cache key of a queued task outlives its countdown. Shorter, a backlog lets each publish add a pass and
+#: a block task per pending render; longer, a task the broker lost holds back the next one for its course or block.
 _QUEUE_WAIT = 60 * 60
 
 
@@ -115,7 +116,8 @@ def generate_course(course_key: CourseKey, rebuild: bool = False) -> PassResult:
     Bring the manifest of ``course_key`` in line with its published branch and enqueue the renders it needs.
 
     A course not found loses its rows. Each leaf to render gets a block task of its own (:func:`generate_block`),
-    enqueued once the pass commits; an out-of-date archive is served until rebuilt.
+    enqueued once the pass commits unless one is queued and has not started; an out-of-date archive is served until
+    rebuilt.
 
     Arguments:
         rebuild: whether to render every leaf whose type has ``content_view``, whatever its row says: a change of the
@@ -182,30 +184,17 @@ def generate_course(course_key: CourseKey, rebuild: bool = False) -> PassResult:
 
 def enqueue_generation(course_key: CourseKey) -> None:
     """
-    Enqueue the course task of ``course_key`` ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless a key in the
-    cache marks one queued (:data:`_QUEUE_WAIT`). A cache error enqueues; a failed enqueue removes the key.
+    Enqueue the course task of ``course_key`` ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless one is queued
+    and has not started (:func:`_enqueue_once`).
     """
     from .tasks import generate_for_course  # the tasks module imports this one
 
-    key, delay = _queued_key(course_key), settings.OFFLINE_CONTENT_PUBLISH_DELAY
+    delay = settings.OFFLINE_CONTENT_PUBLISH_DELAY
 
-    try:
-        queued = not cache.add(key, True, delay + _QUEUE_WAIT) and cache.get(key) is not None
-    except Exception:  # pylint: disable=broad-exception-caught
-        log.warning("Offline content for %s: the cache is unavailable.", course_key, exc_info=True)
-        queued = False
-
-    if queued:
+    if _enqueue_once(generate_for_course, course_key, delay):
+        log.info("Offline content for %s: published; generation enqueued in %d s.", course_key, delay)
+    else:
         log.info("Offline content for %s: published; the queued generation covers it.", course_key)
-        return
-
-    try:
-        generate_for_course.apply_async([str(course_key)], countdown=delay)
-    except Exception:
-        _unmark_queued(course_key)
-        raise
-
-    log.info("Offline content for %s: published; generation enqueued in %d s.", course_key, delay)
 
 
 def generate_queued_course(course_key: CourseKey) -> PassResult:
@@ -219,16 +208,18 @@ def generate_queued_course(course_key: CourseKey) -> PassResult:
 
 def generate_block(usage_key: UsageKey) -> None:
     """
-    Build and store the archive of the published block ``usage_key`` and record it on the block's row.
+    Remove the key that marks the block task of ``usage_key`` queued, then build and store the archive of the
+    published block and record it on the block's row.
 
     Nothing happens when offline content is disabled for the course, the block has no row (only a pass adds rows) or
     the course is not available on mobile. A block that declines, or that not every learner may see, is recorded
-    unsupported with the reason. When the render, the files or the packaging fail, a pending or failed row is recorded
-    failed and any other row is kept. An archive whose content is the row's keeps its file, path and generation time,
-    which the mobile applications compare.
+    unsupported with the reason. When the render, the files or the packaging fail, a row without an archive is
+    recorded failed and a generated row keeps its archive. An archive whose content is the row's keeps its file, path
+    and generation time, which the mobile applications compare.
     """
     usage_key = _blocks.canonical(usage_key)
     course_key = usage_key.course_key
+    _unmark_queued(usage_key)
 
     if not _is_offline_content_enabled(course_key) or _manifest.archive_row(usage_key) is None:
         log.info("Offline content for %s: disabled or no row; nothing rendered.", usage_key)
@@ -261,7 +252,7 @@ def generate_block(usage_key: UsageKey) -> None:
         _record_failure(course_key, usage_key, error)
         return
 
-    fields = {"skipped_assets": archive.skipped, "shared_archive_id": _store_shared_archive(shared)}
+    fields = {"skipped_assets": collector.skipped, "shared_archive_id": _store_shared_archive(shared)}
     _write(course_key, usage_key, rendering, fields, archive, data)
 
 
@@ -435,29 +426,57 @@ def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
 
 def _enqueue_renders(usage_keys: list[UsageKey]) -> None:
     """
-    Enqueue a block task for each block of ``usage_keys``.
+    Enqueue a block task for each block of ``usage_keys`` that has none queued and not started.
     """
     from .tasks import generate_for_block  # the tasks module imports this one
 
     for usage_key in usage_keys:
-        generate_for_block.delay(str(usage_key))
+        _enqueue_once(generate_for_block, usage_key)
 
 
-def _queued_key(course_key: CourseKey) -> str:
+def _enqueue_once(task: Task, key: CourseKey | UsageKey, countdown: int = 0) -> bool:
     """
-    Return the cache key that marks a course task of ``course_key`` queued and not started.
+    Enqueue ``task`` for the course or block ``key`` ``countdown`` seconds later, unless a key in the cache marks one
+    queued and not started; return whether it was enqueued.
+
+    The key is set for ``countdown`` and :data:`_QUEUE_WAIT` seconds, and the task removes it as it starts. A cache that
+    fails lets every enqueue through; a failed enqueue removes the key.
     """
-    return f"offline_content.queued.{_blocks.canonical(course_key)}"
+    queued_key = _queued_key(key)
+
+    try:
+        queued = not cache.add(queued_key, True, countdown + _QUEUE_WAIT) and cache.get(queued_key) is not None
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning("Offline content for %s: the cache is unavailable.", key, exc_info=True)
+        queued = False
+
+    if queued:
+        return False
+
+    try:
+        task.apply_async([str(key)], countdown=countdown)
+    except Exception:
+        _unmark_queued(key)
+        raise
+
+    return True
 
 
-def _unmark_queued(course_key: CourseKey) -> None:
+def _queued_key(key: CourseKey | UsageKey) -> str:
     """
-    Remove the key that marks a course task of ``course_key`` queued; a cache error is logged, not raised.
+    Return the cache key that marks a task of the course or block ``key`` queued and not started.
+    """
+    return f"offline_content.queued.{_blocks.canonical(key)}"
+
+
+def _unmark_queued(key: CourseKey | UsageKey) -> None:
+    """
+    Remove the key that marks a task of the course or block ``key`` queued; a cache error is logged, not raised.
     """
     try:
-        cache.delete(_queued_key(course_key))
+        cache.delete(_queued_key(key))
     except Exception:  # pylint: disable=broad-exception-caught
-        log.warning("Offline content for %s: the cache is unavailable.", course_key, exc_info=True)
+        log.warning("Offline content for %s: the cache is unavailable.", key, exc_info=True)
 
 
 def _store_shared_archive(shared: _Archive) -> int:
@@ -475,8 +494,8 @@ def _store_shared_archive(shared: _Archive) -> int:
 
 def _record_failure(course_key: CourseKey, usage_key: UsageKey, error: Exception) -> None:
     """
-    Log that the archive of ``usage_key`` could not be built, and record ``error`` on its row when the row is pending
-    or failed; any other row is kept.
+    Log that the archive of ``usage_key`` could not be built, and record ``error`` on its row when the row has no
+    archive; a generated row is kept.
 
     It is called while ``error`` is handled, for the log to have its traceback.
     """
@@ -484,7 +503,7 @@ def _record_failure(course_key: CourseKey, usage_key: UsageKey, error: Exception
         _manifest.lock_course(course_key)
         row = _manifest.archive_row(usage_key)
 
-        recorded = row is not None and row.status in (_OfflineArchive.Status.PENDING, _OfflineArchive.Status.FAILED)
+        recorded = row is not None and row.status != _OfflineArchive.Status.GENERATED
 
         if recorded:
             failed = {"status": _OfflineArchive.Status.FAILED, "detail": f"{type(error).__name__}: {error}"}
@@ -524,7 +543,7 @@ def _write(
             fields = {**fields, "built_on": built_on, "built_with_inherited_settings": rendering.settings_hash}
 
             if path:
-                size = _save_archive(path, data)  # a cleanup may have deleted it before the lock was taken
+                size = _save_archive(path, data)
 
                 if path != row.path:  # new content: the path derives from the content hash
                     fields.update(
@@ -636,8 +655,8 @@ def _delete_archives(course_key: CourseKey, archives: list[tuple[UsageKey, str]]
     """
     Delete each archive, given as its block and its path, unless the block's row points at it.
 
-    Each check and delete runs under the course's lock, under which a writer stores its file again before it points a
-    row at it, so no file a row points at, or comes to, is deleted. One that fails is logged and left behind.
+    Each check and delete runs under the course's lock, so no file a row points at, or comes to (:func:`_write`), is
+    deleted. One that fails is logged and left behind.
     """
     for usage_key, path in archives:
         try:

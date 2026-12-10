@@ -59,9 +59,8 @@ class OfflineArchive(TimeStampedModel):
     - ``generated`` rows point at an archive in storage.
     - ``failed`` rows keep the last generation error in ``detail``.
 
-    Only ``generated`` rows are served. ``built_on`` and ``built_with_inherited_settings`` say which publish of
-    the block and which settings an archive was built from so that generation can tell when the block must be
-    rendered again.
+    Only ``generated`` rows are served. ``built_on`` and ``built_with_inherited_settings`` say which publish and
+    which settings an archive was built from so that generation can tell when the block must be rendered again.
 
     .. no_pii:
     """
@@ -97,8 +96,8 @@ class OfflineArchive(TimeStampedModel):
     built_on = models.DateTimeField(
         null=True, blank=True,
         help_text=(
-            "Publish time of the block version the archive was built from or declined. "
-            "Empty while the row is pending and for block types without content_view."
+            "Latest publish time of the block and the blocks it inherits from, in the version the archive was built "
+            "from or declined. Empty while the row is pending and for block types without content_view."
         ),
     )
     built_with_inherited_settings = models.CharField(

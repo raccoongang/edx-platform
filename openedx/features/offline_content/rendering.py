@@ -5,6 +5,7 @@ The runtime is prepared like Studio's preview runtime minus everything that come
 no Studio wrappers, no asides. A view that depends on the learner or on a handler URL fails the render; a block that
 declines, or that not every learner of the course may see, is unsupported.
 """
+import re
 import uuid
 from collections.abc import Callable
 from copy import copy
@@ -38,7 +39,7 @@ from xmodule.modulestore.django import XBlockI18nService, modulestore
 from xmodule.services import SettingsService, TeamsConfigurationService, XQueueService
 from xmodule.util.sandboxing import SandboxService
 
-from .blocks import CONTENT_VIEW, audience, canonical, settings_hash
+from .blocks import CONTENT_VIEW, audience, canonical, latest_publish, settings_hash
 
 #: The JavaScript runtime class named in the wrapper of a rendered block; the archive page defines it.
 RUNTIME_CLASS = "OfflineRuntime"
@@ -63,8 +64,7 @@ class Rendering:
     Attributes:
         display_name: the block's display name.
         language: the language it was rendered in.
-        request_token: the request token in the wrapper of the rendered block.
-        built_on: the publish time of the version read.
+        built_on: the latest publish of the block and the blocks it inherits from (:func:`.blocks.latest_publish`).
         settings_hash: the hash of the settings it was rendered with (:func:`.blocks.settings_hash`).
         course_wide_css: the URLs of the course's custom CSS (Advanced Settings), which the archive page adds.
         course_wide_js: the URLs of the course's custom JavaScript (Advanced Settings), which the archive page adds.
@@ -74,7 +74,6 @@ class Rendering:
     """
     display_name: str
     language: str
-    request_token: str
     built_on: datetime | None
     settings_hash: str
     course_wide_css: tuple[str, ...]
@@ -106,8 +105,7 @@ def render_content_view(usage_key: UsageKey, lookup_asset_url: LookupAssetUrl) -
         rendering = Rendering(
             display_name=block.display_name_with_default,
             language=course.language or settings.LANGUAGE_CODE,
-            request_token=uuid.uuid5(uuid.NAMESPACE_URL, str(usage_key)).hex,  # stable token for a block
-            built_on=block.published_on,
+            built_on=latest_publish(block),
             settings_hash=settings_hash(block, course),
             course_wide_css=tuple(course.course_wide_css),
             course_wide_js=tuple(course.course_wide_js),
@@ -117,7 +115,8 @@ def render_content_view(usage_key: UsageKey, lookup_asset_url: LookupAssetUrl) -
         if reason := audience(block):
             return evolve(rendering, unsupported=reason)
 
-        guard = _prepare_runtime(block, lookup_asset_url, rendering.request_token)
+        request_token = uuid.uuid5(uuid.NAMESPACE_URL, str(usage_key)).hex  # stable token for a block
+        guard = _prepare_runtime(block, lookup_asset_url, request_token)
 
         with translation.override(rendering.language):
             try:
@@ -148,8 +147,8 @@ def _prepare_runtime(block: XBlock, lookup_asset_url: LookupAssetUrl, request_to
     # The modulestore shares one runtime between the blocks of a course version for a whole request or task.
     runtime = block.runtime = copy(block.runtime)
     course_key, guard = block.location.course_key, _Guard()
-    jump_to_id_base_url = f"{lms_root_url(course_key)}/courses/{course_key}/jump_to_id/"
-    replace_urls = partial(_ReplaceURLs, lookup_asset_url=lookup_asset_url, jump_to_id_base_url=jump_to_id_base_url)
+    course_url = f"{lms_root_url(course_key)}/courses/{course_key}/"
+    replace_urls = partial(_ReplaceURLs, lookup_asset_url=lookup_asset_url, course_url=course_url)
 
     runtime.wrappers = [
         partial(wrap_xblock, RUNTIME_CLASS, usage_id_serializer=str, request_token=request_token),
@@ -180,10 +179,15 @@ def _prepare_runtime(block: XBlock, lookup_asset_url: LookupAssetUrl, request_to
 
 class _ReplaceURLs(ReplaceURLService):
     """
-    The platform's URL replacement through an asset lookup.
+    The platform's URL replacement through an asset lookup, with course and jump-to-id links absolute.
 
-    It adds the course and jump-to-id rewrites, which the platform's leaves out when it has an asset lookup.
+    The platform's leaves both rewrites out when it has an asset lookup. Here both point at the LMS of the course's site
+    (``course_url``), also in markup a block builds for its script, which the asset collector never parses.
     """
+
+    def __init__(self, *args, course_url: str, **kwargs):
+        super().__init__(*args, jump_to_id_base_url=f"{course_url}jump_to_id/", **kwargs)
+        self.course_url = course_url
 
     def replace_urls(self, text, static_replace_only=False):
         text = super().replace_urls(text)
@@ -192,8 +196,11 @@ class _ReplaceURLs(ReplaceURLService):
             return text
 
         course_key = self.xblock().scope_ids.usage_id.context_key
+        # The course's links as replace_course_urls writes them, right after their opening quote
+        course_links = re.compile(rf"""(?<=['"])/courses/{re.escape(str(course_key))}/""")
+        text = course_links.sub(lambda _: self.course_url, replace_course_urls(text, course_key))
 
-        return replace_jump_to_id_urls(replace_course_urls(text, course_key), course_key, self.jump_to_id_base_url)
+        return replace_jump_to_id_urls(text, course_key, self.jump_to_id_base_url)
 
 
 class _Guard(FieldData):

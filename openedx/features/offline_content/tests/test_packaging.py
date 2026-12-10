@@ -7,7 +7,6 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-import pytest
 from django.test import SimpleTestCase, override_settings
 from web_fragments.fragment import Fragment
 
@@ -18,7 +17,7 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
 from ..assets import EXTERNAL, AssetCollector
-from ..packaging import INDEX, Archive, MissingPlatformFile, build_archive, build_shared_archive
+from ..packaging import INDEX, Archive, build_archive, build_shared_archive
 from ..rendering import RUNTIME_CLASS, Rendering
 from .test_assets import PNG, member, skipped
 from .utils import forget_the_shared_archive
@@ -42,9 +41,8 @@ def rendering(fragment, **values):
     A render of a block whose fragment is ``fragment``.
     """
     return Rendering(**{
-        "display_name": "Volts & <amps>", "language": "fr", "request_token": "token", "built_on": None,
-        "settings_hash": "hash", "course_wide_css": (), "course_wide_js": (), "mobile_available": True,
-        "fragment": fragment, **values,
+        "display_name": "Volts & <amps>", "language": "fr", "built_on": None, "settings_hash": "hash",
+        "course_wide_css": (), "course_wide_js": (), "mobile_available": True, "fragment": fragment, **values,
     })
 
 
@@ -117,7 +115,6 @@ class PackagingTest(ModuleStoreTestCase):
             "<script>XBlock.initializeBlocks(document.body);</script>\n</body>\n</html>\n"
         )
         assert set(archive.files) == {INDEX, png, *files.values()}
-        assert archive.shared_archive == self.shared.content_hash
 
     def test_a_resource_the_page_cannot_use_is_left_out_and_only_a_file_reference_is_recorded(self):
         fragment = Fragment("<p>Block</p>")
@@ -130,7 +127,7 @@ class PackagingTest(ModuleStoreTestCase):
 
         alone = AssetCollector(self.course_key, max_file_size=100, max_archive_size=100)
         assert archive.files == build_archive(rendering(Fragment("<p>Block</p>")), alone, self.shared).files
-        assert archive.skipped == [
+        assert self.collector.skipped == [
             skipped("https://cdn.example.com/lib.js", EXTERNAL), skipped("https://cdn.example.com/c.css", EXTERNAL),
         ]
 
@@ -167,10 +164,7 @@ class PackagingTest(ModuleStoreTestCase):
                 page = build_archive(rendering(Fragment(), language="pt"), self.collector, shared).files[INDEX]
 
                 assert f'<script src="../shared/{shared.content_hash}/{CATALOGUE.format(catalogue)}">' in page.decode()
-
-    def test_a_page_never_loads_a_catalogue_the_shared_archive_does_not_have(self):
-        with override_settings(LANGUAGE_CODE="es"), pytest.raises(MissingPlatformFile, match=CATALOGUE.format("es")):
-            build_archive(rendering(Fragment(), language="pt"), self.collector, self.shared)
+                assert CATALOGUE.format(catalogue) in shared.files
 
     def test_the_archive_runtime_defines_the_class_the_render_names(self):
         assert f"window.{RUNTIME_CLASS} = {{v1: v1}};" in self.shared.files[PAGE_SCRIPTS[-1]].decode()
@@ -194,23 +188,18 @@ class ArchiveTest(SimpleTestCase):
         assert hashes[0] == hashes[1]
         assert len(set(hashes)) == 3
 
-    def test_the_zip_has_the_members_sorted_with_fixed_times_and_permissions(self):
-        archive = Archive(self.files)
+    def test_the_zip_has_the_members_sorted_with_fixed_times_and_permissions_and_compressed_by_format(self):
+        files = {"assets/a.png": PNG, "assets/a.js": b"a();"}
+        archive = Archive(files)
 
         with zipfile.ZipFile(io.BytesIO(archive.to_zip())) as zipped:
             members = [
-                (info.filename, info.date_time, info.external_attr >> 16, zipped.read(info))
+                (info.filename, info.date_time, info.external_attr >> 16, info.compress_type, zipped.read(info))
                 for info in zipped.infolist()
             ]
 
         assert members == [
-            ("assets/a.js", (1980, 1, 1, 0, 0, 0), 0o644, b"a();"),
-            ("index.html", (1980, 1, 1, 0, 0, 0), 0o644, b"page"),
+            ("assets/a.js", (1980, 1, 1, 0, 0, 0), 0o644, zipfile.ZIP_DEFLATED, b"a();"),
+            ("assets/a.png", (1980, 1, 1, 0, 0, 0), 0o644, zipfile.ZIP_STORED, PNG),
         ]
-        assert Archive(dict(reversed(self.files.items()))).to_zip() == archive.to_zip()
-
-    def test_a_member_in_a_compressed_format_is_stored_and_a_text_member_deflated(self):
-        with zipfile.ZipFile(io.BytesIO(Archive({"assets/a.png": PNG, "assets/a.js": b"a();"}).to_zip())) as zipped:
-            compression = {info.filename: info.compress_type for info in zipped.infolist()}
-
-        assert compression == {"assets/a.png": zipfile.ZIP_STORED, "assets/a.js": zipfile.ZIP_DEFLATED}
+        assert Archive(dict(reversed(files.items()))).to_zip() == archive.to_zip()

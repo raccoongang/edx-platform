@@ -7,6 +7,7 @@ from functools import partial
 from unittest import mock
 
 import pytest
+from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
@@ -301,10 +302,10 @@ class GenerateCourseTest(OfflineContentTestCase):
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
     def test_the_render_list_holds_new_pending_failed_and_out_of_date_rows_changes_none_and_is_enqueued(self):
         capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
-        delay = self.enterContext(mock.patch.object(generate_for_block, "delay"))
+        enqueue = self.enterContext(mock.patch.object(generate_for_block, "apply_async"))
         with self.assertLogs(api.log, "INFO") as logs, self.captureOnCommitCallbacks(execute=True):
             assert api.generate_course(self.course_key).to_render == 1  # a new row; the three bare rows, never
-            delay.assert_not_called()  # until the pass commits
+            enqueue.assert_not_called()  # until the pass commits
         assert logs.records[-1].getMessage().endswith(": 1 supported, 3 unsupported, 0 removed, 1 to render.")
         published = api._published_course(self.course_key)  # pylint: disable=protected-access
         leaf = next(leaf for leaf in published.leaves if leaf.supported)
@@ -327,14 +328,29 @@ class GenerateCourseTest(OfflineContentTestCase):
             with self.subTest(name):
                 fields = {"detail": "", "path": "", "built_on": None, "built_with_inherited_settings": "", **case}
                 OfflineArchive.objects.filter(pk=row.pk).update(**fields)
-                delay.reset_mock()
+                enqueue.reset_mock()
+                cache.clear()  # the block task enqueued before has started
 
                 result = self.commit(api.generate_course, self.course_key)
 
                 assert result.to_render == listed
-                assert delay.call_args_list == [mock.call(str(canonical(capable)))] * listed
+                assert enqueue.call_args_list == [mock.call([str(canonical(capable))], countdown=0)] * listed
                 assert OfflineArchive.objects.values(*fields).get(pk=row.pk) == fields
         assert get_archive_storage().exists(path)
+
+    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
+    def test_a_pass_enqueues_no_block_task_while_one_is_queued_and_not_started(self):
+        capable = str(canonical(BlockFactory.create(parent=self.vertical, category="offline_capable")))
+        enqueue = self.enterContext(mock.patch.object(generate_for_block, "apply_async"))
+        self.commit(api.generate_course, self.course_key)
+
+        self.commit(api.generate_course, self.course_key)  # the row is still pending
+        assert enqueue.call_count == 1
+        with override_waffle_flag(ENABLE_OFFLINE_CONTENT, False):
+            generate_for_block.apply(args=[capable])  # the task starts, and renders nothing
+        self.commit(api.generate_course, self.course_key)
+
+        assert enqueue.call_args_list == [mock.call([capable], countdown=0)] * 2
 
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
     def test_only_the_leaves_whose_type_has_content_view_are_hashed(self):

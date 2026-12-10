@@ -50,7 +50,8 @@ class ArchiveRow(NamedTuple):
         status: where the block stands.
         detail: why the block is unsupported or failed.
         path: the archive's name in the offline content storage.
-        built_on: the publish time of the block version the archive was built from or declined.
+        built_on: the latest publish time of the block and the blocks it inherits from, in the version the archive
+            was built from or declined.
         built_with_inherited_settings: the hash of the settings the archive was built (or declined) with.
     """
     pk: int

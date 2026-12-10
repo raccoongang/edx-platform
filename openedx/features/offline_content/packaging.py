@@ -12,7 +12,7 @@ import zipfile
 from functools import cached_property, lru_cache
 from html import escape
 
-from attrs import Factory, frozen
+from attrs import frozen
 from django.conf import settings
 from web_fragments.fragment import Fragment
 
@@ -78,12 +78,8 @@ class Archive:
 
     Attributes:
         files: the members by name.
-        skipped: the references a block's archive left out, in the form of ``OfflineArchive.skipped_assets``.
-        shared_archive: the id of the shared archive a block's page loads its scripts from.
     """
     files: dict[str, bytes]
-    skipped: list[dict] = Factory(list)
-    shared_archive: str = ""
 
     @cached_property
     def content_hash(self) -> str:
@@ -155,9 +151,6 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
     course's custom JavaScript and the initialisation of the blocks. It loads the translation catalogue of the released
     language closest to the block's, else of the language a page falls back to. A resource the page cannot use is left
     out: a file that was not collected, or a type that is neither CSS nor JavaScript.
-
-    Raises:
-        MissingPlatformFile: when the shared archive does not have the page's catalogue.
     """
     course = Fragment()
 
@@ -176,10 +169,6 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
     ]
 
     catalogue = CATALOGUE.format(get_closest_released_language(rendering.language) or _default_language())
-
-    if catalogue not in shared.files:
-        raise MissingPlatformFile(catalogue)
-
     root = f"../shared/{shared.content_hash}"
     platform = [f'<script src="{root}/{name}"></script>' for name in (catalogue, *PAGE_SCRIPTS)]
 
@@ -194,7 +183,7 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
         foot="\n".join(Fragment.resource_to_html(each) for each in resources if each.placement == "foot"),
     )
 
-    return Archive({INDEX: page.encode(), **collector.files}, list(collector.skipped), shared.content_hash)
+    return Archive({INDEX: page.encode(), **collector.files})
 
 
 def _default_language() -> str:

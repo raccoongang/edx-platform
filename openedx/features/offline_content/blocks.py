@@ -2,11 +2,12 @@
 The rules about one block of the published course.
 
 Whether its type has ``content_view``, why not every learner may see it, the hash of the settings its archive is
-built with, and its key as the manifest stores it.
+built with, the latest publish its archive is built from, and its key as the manifest stores it.
 """
 import hashlib
 import json
 from collections.abc import Iterator
+from datetime import datetime
 
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from xblock.core import XBlock
@@ -63,7 +64,8 @@ def settings_hash(block: XBlock, course: XBlock) -> str:
 
     They are every inheritable field's value as the block sees it, its :func:`audience`, which an ancestor's own value
     can change unseen by the block, the language of ``course``, in which archives are rendered, and its custom CSS and
-    JavaScript lists (Advanced Settings), which the packager adds to the archive page.
+    JavaScript lists (Advanced Settings), which the packager adds to the archive page. Each lives on the block or an
+    ancestor, so a change of any of them moves :func:`latest_publish`.
     """
     values = {name: field.to_json(field.read_from(block)) for name, field in block.fields.items()
               if name in InheritanceMixin.fields}  # pylint: disable=unsupported-membership-test
@@ -74,6 +76,16 @@ def settings_hash(block: XBlock, course: XBlock) -> str:
     )
 
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def latest_publish(block: XBlock) -> datetime | None:
+    """
+    Return the latest publish time of ``block`` and the blocks it inherits from, None when none has one.
+
+    A change can reach a block through an ancestor alone (its audience, an inherited setting, a course setting), which
+    publishes the ancestor and not the block.
+    """
+    return max((each.published_on for each in (block, *_ancestors(block)) if each.published_on), default=None)
 
 
 def canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:

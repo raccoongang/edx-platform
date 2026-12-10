@@ -23,7 +23,7 @@ Offline content is off until the course waffle flag ``offline_content.enable_off
 site-wide or by an organisation or course override; ``toggles.py`` says which of the flag's settings count. A course
 also needs its *Mobile Course Available* setting. A publish of an enabled course then queues one generation task on
 the CMS workers ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless one for the course is queued and has not
-started (a key in the default cache says so); that task queues one task per block to render.
+started (a key in the default cache says so); that task queues one task per block to render, under the same rule.
 ``OFFLINE_CONTENT_MAX_FILE_SIZE`` and ``OFFLINE_CONTENT_MAX_ARCHIVE_SIZE`` (CMS settings) cap the course files an
 archive collects.
 
@@ -36,6 +36,8 @@ longer exist. It runs in the CMS::
     python manage.py cms generate_offline_content --all
     python manage.py cms generate_offline_content --all --prune
 
+After an upgrade of the platform or of a block package, which changes archives without a publish, run it with
+``--all --rebuild`` to render every block again.
 Its docstring, in ``management/commands/generate_offline_content.py``, describes the options and the output.
 
 .. _ADR-003: docs/003-offline-content-generation-architecture.rst

@@ -27,6 +27,7 @@ from xmodule.modulestore.tests.factories import BlockFactory
 
 from .. import api, manifest
 from ..assets import EXTERNAL, TOO_LARGE, AssetCollector
+from ..blocks import STAFF_ONLY
 from ..models import OfflineArchive, OfflineSharedArchive
 from ..packaging import CATALOGUE, INDEX, PAGE_SCRIPTS, Archive, build_shared_archive
 from ..storage import archive_path, get_archive_storage, shared_archive_path
@@ -231,7 +232,7 @@ class GenerateBlockTest(OfflineContentTestCase):
         assert self.version() not in (None, version)
         assert api.generate_course(self.course_key).to_render == 0
 
-    def test_a_failure_fails_a_pending_or_failed_row_and_keeps_any_other(self):
+    def test_a_failure_fails_a_row_without_an_archive_and_keeps_a_generated_one(self):
         with mock.patch.object(api, "_AssetCollector", side_effect=ValueError("site")), \
                 self.assertLogs(api.log, "ERROR"):
             collector = self.generate()
@@ -239,6 +240,12 @@ class GenerateBlockTest(OfflineContentTestCase):
         with self.assertLogs(api.log, "ERROR"):
             missing = self.generate()
         (self.static / PAGE_SCRIPTS[0]).write_bytes(b"/* platform */")
+        self.publish(DECLINE)
+        self.generate()
+        self.publish(FAIL)
+        with self.assertLogs(api.log, "ERROR"):
+            declined = self.generate()
+        self.publish("Hi")
         generated = self.generate()
         self.publish(FAIL)
 
@@ -247,6 +254,7 @@ class GenerateBlockTest(OfflineContentTestCase):
 
         assert (collector.status, collector.detail) == (FAILED, "ValueError: site")
         assert (missing.status, missing.detail) == (FAILED, f"MissingPlatformFile: {PAGE_SCRIPTS[0]}")
+        assert (declined.status, declined.detail) == (FAILED, "ValueError: broken")
         assert (kept.status, kept.path, kept.generated_at, kept.built_on) == (
             GENERATED, generated.path, generated.generated_at, generated.built_on
         )
@@ -294,6 +302,19 @@ class GenerateBlockTest(OfflineContentTestCase):
                 assert {field: getattr(row, field) for field in other} == other
                 assert self.storage.exists(built.path) == kept
                 assert self.version() == version
+
+    def test_a_render_from_before_a_subsection_was_made_staff_only_never_overwrites_the_row_of_that_change(self):
+        def make_the_subsection_staff_only():  # a subsection publishes at once; a task of that publish writes the row
+            with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, self.course_key):
+                subsection = self.store.get_item(self.vertical.parent)
+                subsection.visible_to_staff_only = True
+                self.store.update_item(subsection, self.user.id)
+            api.generate_block(self.key)
+
+        with self.before_the_lock(make_the_subsection_staff_only):
+            row = self.generate()
+
+        assert (row.status, row.detail) == (UNSUPPORTED, STAFF_ONLY)
 
     def test_a_file_a_cleanup_deleted_after_the_task_stored_it_is_stored_again_before_the_row_points_at_it(self):
         built = self.generate()

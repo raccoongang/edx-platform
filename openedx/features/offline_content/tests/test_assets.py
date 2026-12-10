@@ -214,6 +214,7 @@ class AssetCollectorTest(ModuleStoreTestCase):
         png, lms = member(PNG, "png"), "https://learn.example.org"
         rewritten = [
             '<img src="/static/offline/a.png" srcset="data:image/png;base64,AA 1x, /static/offline/a.png 2x"/>',
+            '<img srcset="/static/offline/a.png, /static/offline/a.png 2x"/>',  # a comma after a URL ends it
             '<video poster="/static/offline/a.png"></video><object data="/static/offline/a.png"></object>',
             '<div data-src="/static/offline/a.png"></div><a href="/static/offline/a.png#page=2">file</a>',
             '<a href="/courses/c/jump_to_id/u">unit</a><img src="/media/b.png"/>',

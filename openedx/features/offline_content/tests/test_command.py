@@ -56,13 +56,13 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
             built_with_inherited_settings=leaf.settings_hash,
         )
 
-        with mock.patch.object(generate_for_block, "delay") as delay:
+        with mock.patch.object(generate_for_block, "apply_async") as enqueue:
             output = self.commit(self.run_command, "--course", str(self.course_key))
             rebuilt = self.commit(self.run_command, "--course", str(self.course_key), "--rebuild")
 
         assert output.endswith(": 1 supported, 3 unsupported, 0 removed, 0 to render\n")
         assert rebuilt.endswith(": 1 supported, 3 unsupported, 0 removed, 1 to render\n")
-        delay.assert_called_once_with(str(leaf.usage_key))
+        enqueue.assert_called_once_with([str(leaf.usage_key)], countdown=0)
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_reports_a_course_that_is_not_found(self):
