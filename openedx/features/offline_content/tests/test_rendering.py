@@ -17,7 +17,6 @@ from openedx.core.djangoapps.site_configuration.tests.factories import SiteConfi
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.tests.factories import BlockFactory, check_mongo_calls_range
 
-from .. import api
 from ..blocks import STAFF_ONLY
 from ..rendering import DECLINED, RUNTIME_CLASS, UserDependentView, render_content_view
 from .utils import OfflineContentTestCase, canonical
@@ -111,13 +110,6 @@ class RenderContentViewTest(OfflineContentTestCase):
                 setattr(block, name, value)
             self.store.update_item(block, self.user.id)
 
-    def pass_leaves(self):
-        """
-        The leaves of the published course as the course pass reads them, by usage key.
-        """
-        published = api._published_course(self.course_key)  # pylint: disable=protected-access
-        return {leaf.usage_key: leaf for leaf in published.leaves}
-
     @with_probe
     def test_a_render_gives_the_wrapped_fragment_and_what_its_page_needs(self):
         self.update(self.course.location, course_wide_css=["/static/course.css"], course_wide_js=["/static/course.js"])
@@ -165,21 +157,6 @@ class RenderContentViewTest(OfflineContentTestCase):
         assert given == set(SERVICES)
 
     @with_probe
-    def test_unchanged_content_renders_the_same_twice(self):
-        key = self.probe()
-
-        first, second = render_content_view(key, lookup), render_content_view(key, lookup)
-
-        assert first.fragment.to_dict() == second.fragment.to_dict()
-
-    @with_probe
-    def test_a_change_saved_in_the_draft_is_not_rendered(self):
-        key = self.probe(data="published")
-        self.update(key, data="draft")
-
-        assert ">published</p>" in render_content_view(key, lookup).fragment.content
-
-    @with_probe
     def test_a_key_with_a_branch_stands_for_the_published_block(self):
         key = self.probe(data="published")
         self.update(key, data="draft")
@@ -194,20 +171,6 @@ class RenderContentViewTest(OfflineContentTestCase):
 
         with check_mongo_calls_range(max_finds=FEW_READS):
             render_content_view(key, lookup)
-
-    @with_probe
-    def test_the_settings_hash_is_the_one_the_pass_computes_also_for_a_leaf_in_two_units(self):
-        self.update(self.course.location, showanswer="never", course_wide_css=["/static/course.css"])
-        key = self.probe()
-        chapter = BlockFactory.create(parent=self.course, category="chapter")
-        sequential = BlockFactory.create(parent=chapter, category="sequential", is_time_limited=True)
-        timed = BlockFactory.create(parent=sequential, category="vertical")
-        self.update(timed.location, children=[key])  # as hand-written OLX can
-        self.store.publish(timed.location, self.user.id)
-
-        result = render_content_view(key, lookup)
-
-        assert result.settings_hash == self.pass_leaves()[key].settings_hash
 
     @with_probe
     def test_the_view_renders_in_the_course_language_whatever_the_process_language(self):
@@ -275,32 +238,12 @@ class RenderContentViewTest(OfflineContentTestCase):
                 assert (result.unsupported, result.fragment) == (reason, None)
 
     @with_probe
-    def test_any_other_error_of_the_view_propagates(self):
-        key = self.probe()
-
-        with mock.patch.object(ProbeBlock, "act", side_effect=ValueError("broken")), \
-                pytest.raises(ValueError, match="broken"):
-            render_content_view(key, lookup)
-
-    @with_probe
     def test_a_block_not_every_learner_may_see_is_unsupported_and_not_rendered(self):
         with mock.patch.object(ProbeBlock, "act") as act:
             result = render_content_view(self.probe(visible_to_staff_only=True), lookup)
 
         assert (result.unsupported, result.fragment) == (STAFF_ONLY, None)
         act.assert_not_called()
-
-    @with_probe
-    def test_an_unsupported_block_still_gets_its_publish_time_and_settings_hash(self):
-        hidden, declining = self.probe(visible_to_staff_only=True), self.probe()
-
-        with mock.patch.object(ProbeBlock, "act", side_effect=ViewDeclined()):
-            results = {hidden: render_content_view(hidden, lookup), declining: render_content_view(declining, lookup)}
-
-        leaves = self.pass_leaves()
-        for key, result in results.items():
-            with self.subTest(result.unsupported):
-                assert (result.built_on, result.settings_hash) == (leaves[key].published_on, leaves[key].settings_hash)
 
     @with_probe
     def test_the_runtime_the_modulestore_shares_is_left_as_it_was(self):

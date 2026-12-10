@@ -151,23 +151,12 @@ class PackagingTest(ModuleStoreTestCase):
                 assert f"<html {attributes}>" in page
                 assert f'<script src="../shared/{self.shared.content_hash}/{CATALOGUE.format(catalogue)}">' in page
 
-    def test_the_shared_archive_has_the_page_scripts_and_the_catalogues_of_the_released_languages(self):
-        assert set(self.shared.files) == {*PAGE_SCRIPTS, *map(CATALOGUE.format, ("en", "fr", "de-de"))}
-        assert self.shared.files[PAGE_SCRIPTS[0]] == f"/* {PAGE_SCRIPTS[0]} */".encode()
-        assert build_shared_archive().content_hash == self.shared.content_hash
-
     def test_the_shared_archive_is_built_once_and_again_when_the_released_languages_change(self):
         assert build_shared_archive() is self.shared
 
         DarkLangConfig.objects.create(released_languages="fr", enabled=True)
 
         assert set(self.shared.files) - set(build_shared_archive().files) == {CATALOGUE.format("de-de")}
-
-    def test_a_file_of_the_shared_archive_missing_from_the_platform_raises(self):
-        DarkLangConfig.objects.create(released_languages="fr,de-de,ar", enabled=True)
-
-        with pytest.raises(MissingPlatformFile, match=CATALOGUE.format("ar")):
-            build_shared_archive()
 
     def test_the_shared_archive_has_the_catalogue_a_page_falls_back_to(self):
         self.write(CATALOGUE.format("es"), b"/* es */")

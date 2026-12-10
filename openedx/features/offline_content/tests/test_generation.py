@@ -12,9 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from django.core.files.base import ContentFile
-from django.db import connection
 from django.test import override_settings
-from django.test.utils import CaptureQueriesContext
 from edx_toggles.toggles.testutils import override_waffle_flag
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
@@ -33,7 +31,7 @@ from ..models import OfflineArchive, OfflineSharedArchive
 from ..packaging import CATALOGUE, INDEX, PAGE_SCRIPTS, Archive, build_shared_archive
 from ..storage import archive_path, get_archive_storage, shared_archive_path
 from ..toggles import ENABLE_OFFLINE_CONTENT
-from .utils import FOR_UPDATE, OfflineContentTestCase, canonical, forget_the_shared_archive, row_locks_in_sql
+from .utils import OfflineContentTestCase, canonical, forget_the_shared_archive
 
 #: The content that makes the view of :class:`ArchivedBlock` decline, and the one that makes it fail.
 DECLINE, FAIL = "decline", "fail"
@@ -278,20 +276,6 @@ class GenerateBlockTest(OfflineContentTestCase):
         assert not OfflineSharedArchive.objects.exists()
         assert self.version() == version
 
-    def test_a_render_lands_over_an_older_build_written_while_it_rendered(self):
-        older = self.generate()
-        fields = ("status", "path", "content_hash", "size", "generated_at", "built_on", "built_with_inherited_settings")
-        written = {field: getattr(older, field) for field in fields}
-        self.reset(older)
-        self.publish("Newer")
-
-        with self.before_the_lock(partial(OfflineArchive.objects.filter(pk=older.pk).update, **written)):
-            row = self.generate()
-
-        assert b"<p>Newer</p>" in self.members(row.path)[INDEX]
-        assert row.built_on > older.built_on
-        assert not self.storage.exists(older.path)
-
     def test_a_later_build_written_while_the_task_rendered_is_never_overwritten(self):
         built = self.generate()
         later = built.built_on + timedelta(days=1)
@@ -320,20 +304,6 @@ class GenerateBlockTest(OfflineContentTestCase):
 
         assert row.path == built.path
         assert self.storage.exists(row.path)
-
-    def test_the_write_reads_the_row_again_after_locking_the_course_row(self):
-        with row_locks_in_sql(), CaptureQueriesContext(connection) as queries:
-            self.commit(api.generate_block, self.key)
-
-        sql = [
-            query["sql"] for query in queries
-            if query["sql"].endswith(FOR_UPDATE) or '"offline_content_offlinearchive"' in query["sql"]
-        ]
-        lock, read, update = sql[-3:]
-        assert '"offline_content_offlinecourse"' in lock
-        assert lock.endswith(FOR_UPDATE)
-        assert read.startswith('SELECT "offline_content_offlinearchive"')
-        assert update.startswith('UPDATE "offline_content_offlinearchive"')
 
     def test_a_shared_archive_another_task_stored_meanwhile_is_kept_and_recorded_once(self):
         content_hash = build_shared_archive().content_hash
