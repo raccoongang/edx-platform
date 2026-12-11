@@ -59,6 +59,22 @@ log_and_run cp --force \
     "$node_modules/which-country/index.js" \
     "$vendor_js"
 
+# MathJax for the offline content archives, built from its component with MathJax's webpack configuration (which
+# reads the component's directory from the first option). An image's npm stage installs with package.json and scripts/
+# alone: that run skips the build, and the run in the full tree builds it. A failed build does not fail the install:
+# without the file, generating offline content fails and names it.
+mathjax_component="openedx/features/offline_content/mathjax"
+mathjax_build="$vendor_js/mathjax/offline-mathjax.js"
+if [[ -d "$mathjax_component" ]] ; then
+    log "Building MathJax for offline content archives into vendor directory..."
+    log_and_run rm -f "$mathjax_build"
+    log_and_run node "$node_modules/webpack/bin/webpack.js" --env "dir=$mathjax_component" --stats errors-warnings \
+        --config "$node_modules/@mathjax/src/components/webpack.config.mjs" < /dev/null \
+        || log "The MathJax build for offline content archives failed (above); offline content cannot be generated."
+else
+    log "Skipping the MathJax build for offline content archives: $mathjax_component is not in this tree."
+fi
+
 log "Copying certain JS developer modules into vendor directory..."
 if [[ "${NODE_ENV:-production}" = development ]] ; then
     log_and_run cp --force "$node_modules/sinon/pkg/sinon.js" "$vendor_js"

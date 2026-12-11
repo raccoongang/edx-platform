@@ -1,0 +1,7 @@
+{
+  "webpack": {
+    "name": "offline-mathjax",
+    "dist": "../../../../common/static/common/js/vendor/mathjax",
+    "font": false
+  }
+}

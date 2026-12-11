@@ -14,7 +14,8 @@ the rules about one block of the published course: whether its type has ``conten
 see it, and the hash of the settings its archive is built with. ``rendering.py`` renders a published block with no
 user, ``assets.py`` collects the files of its archive, and ``packaging.py`` builds the archive and the shared
 archive of the platform's scripts that its page loads, the archive runtime
-(``static/offline_content/js/runtime.js``) among them.
+(``static/offline_content/js/runtime.js``) among them, and MathJax, which ``scripts/copy-node-modules.sh`` builds
+from ``mathjax/`` when the platform's npm packages are installed.
 
 Enabling it
 -----------

@@ -8,6 +8,7 @@ loads the platform's scripts from ``../shared/<id>/``. The same members give the
 import hashlib
 import io
 import json
+import re
 import zipfile
 from functools import cached_property, lru_cache
 from html import escape
@@ -37,6 +38,18 @@ PAGE_SCRIPTS = (
 )
 #: The JavaScript translation catalogue of a language, which defines ``gettext`` and ``ngettext``.
 CATALOGUE = "js/i18n/{}/djangojs.js"
+#: MathJax as one file that loads nothing at run time, built from ``mathjax/`` when the platform's npm packages are
+#: installed. A page whose content has math loads it.
+MATHJAX = "common/js/vendor/mathjax/offline-mathjax.js"
+#: The delimiters of math in course content by MathJax input, as ``common/templates/mathjax_include.html`` configures
+#: them (AsciiMath's are MathJax's default).
+MATH_DELIMITERS = {
+    "tex": {
+        "inlineMath": (("\\(", "\\)"), ("[mathjaxinline]", "[/mathjaxinline]")),
+        "displayMath": (("\\[", "\\]"), ("[mathjax]", "[/mathjax]")),
+    },
+    "asciimath": {"delimiters": (("`", "`"),)},
+}
 
 _CSS, _JAVASCRIPT = "text/css", "application/javascript"
 #: The extensions of members in formats compressed already: images, audio, video, fonts and archives, Office
@@ -48,6 +61,39 @@ _COMPRESSED = frozenset({
     "woff", "woff2",
     "zip", "gz", "tgz", "bz2", "xz", "7z", "docx", "xlsx", "pptx",
 })
+#: What MathJax typesets: an opening and then a closing delimiter of one pair, or a TeX environment.
+_MATH = (*(pair for jax in MATH_DELIMITERS.values() for kind in jax.values() for pair in kind), ("\\begin{", "\\end{"))
+#: The start of a comment, or of an element whose text MathJax does not typeset, in markup the collector wrote.
+_NOT_TYPESET = re.compile(r"<!--|<(pre|code|script)[\s>]")
+#: What a page with math has before MathJax: the LMS's configuration for course content, and displayed math broken at
+#: the screen's width and typeset again when the width changes, as the LMS does; what cannot break scrolls sideways.
+_MATHJAX_CONFIGURATION = "".join((
+    """<style>
+mjx-container[display="true"] { overflow-x: auto; overflow-y: hidden; }
+</style>
+<script>
+window.MathJax = """,
+    json.dumps({
+        **MATH_DELIMITERS,
+        "options": {"ignoreHtmlClass": "tex2jax_ignore", "processHtmlClass": "tex2jax_process"},
+        "output": {"displayOverflow": "linebreak"},
+    }),
+    """;
+(function () {
+  var width = document.documentElement.clientWidth, timer;
+  window.addEventListener("resize", function () {
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      if (document.documentElement.clientWidth !== width) {
+        width = document.documentElement.clientWidth;
+        MathJax.startup.document.rerenderPromise(MathJax._.core.MathItem.STATE.METRICS);
+      }
+    }, 1000);
+  });
+})();
+</script>""",
+))
+
 _PAGE = """<!DOCTYPE html>
 <html lang="{language}" dir="{direction}">
 <head>
@@ -113,7 +159,8 @@ class Archive:
 
 def build_shared_archive() -> Archive:
     """
-    Return the shared archive: the page scripts and the translation catalogues of the languages the platform offers.
+    Return the shared archive: the page scripts, MathJax and the translation catalogues of the languages the platform
+    offers.
 
     Those are its released languages and the language a page falls back to. The files are read like the platform's
     static files of a block's archive and keep their static names. The archive is built once per process for the
@@ -134,7 +181,7 @@ def _build_shared_archive(languages: frozenset[str]) -> Archive:
     """
     files = {}
 
-    for name in (*PAGE_SCRIPTS, *map(CATALOGUE.format, sorted(languages))):
+    for name in (*PAGE_SCRIPTS, MATHJAX, *map(CATALOGUE.format, sorted(languages))):
         if (data := read_static(name)) is None:
             raise MissingPlatformFile(name)
         files[name] = data
@@ -149,8 +196,9 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
     The page is laid out like the LMS's block page. Its head has the shared archive's scripts, the block's resources
     placed in the head and the course's custom CSS; its body the block, the block's resources placed at the foot, the
     course's custom JavaScript and the initialisation of the blocks. It loads the translation catalogue of the released
-    language closest to the block's, else of the language a page falls back to. A resource the page cannot use is left
-    out: a file that was not collected, or a type that is neither CSS nor JavaScript.
+    language closest to the block's, else of the language a page falls back to, and MathJax when the block has math. A
+    resource the page cannot use is left out: a file that was not collected, or a type that is neither CSS nor
+    JavaScript.
     """
     course = Fragment()
 
@@ -172,6 +220,9 @@ def build_archive(rendering: Rendering, collector: AssetCollector, shared: Archi
     root = f"../shared/{shared.content_hash}"
     platform = [f'<script src="{root}/{name}"></script>' for name in (catalogue, *PAGE_SCRIPTS)]
 
+    if _has_math(block.content):
+        platform += [_MATHJAX_CONFIGURATION, f'<script src="{root}/{MATHJAX}"></script>']
+
     page = _PAGE.format(
         language=escape(rendering.language),
         direction=_direction(rendering.language),
@@ -191,6 +242,31 @@ def _default_language() -> str:
     Return the language whose catalogue a page falls back to: the released one closest to the default language.
     """
     return get_closest_released_language(settings.LANGUAGE_CODE) or settings.LANGUAGE_CODE
+
+
+def _has_math(markup: str) -> bool:
+    """
+    Return whether ``markup`` has math outside comments and the elements MathJax does not typeset.
+
+    The markup is searched as text, so math in an attribute that a block's script inserts counts. A comment or element
+    that is not closed is kept; a closer found missing is not searched for again, which keeps the search linear.
+    """
+    kept, cursor, position, missing = [], 0, 0, set()
+
+    while start := _NOT_TYPESET.search(markup, position):
+        closer = f"</{start[1]}>" if start[1] else "-->"
+        end = -1 if closer in missing else markup.find(closer, start.end())
+
+        if end < 0:  # no closer after it, nor after any later start
+            missing.add(closer)
+            position = start.start() + 1
+        else:
+            kept.append(markup[cursor:start.start()])
+            cursor = position = end + len(closer)
+
+    text = "".join(kept) + markup[cursor:]
+
+    return any(closing in text.partition(opening)[2] for opening, closing in _MATH)
 
 
 def _direction(language: str) -> str:

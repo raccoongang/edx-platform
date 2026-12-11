@@ -2,6 +2,8 @@
 Tests of the archives of offline content.
 """
 import io
+import json
+import re
 import tempfile
 import zipfile
 from pathlib import Path
@@ -34,6 +36,7 @@ PAGE_SCRIPTS = (
     "offline_content/js/runtime.js",
 )
 CATALOGUE = "js/i18n/{}/djangojs.js"
+MATHJAX = "common/js/vendor/mathjax/offline-mathjax.js"
 
 
 def rendering(fragment, **values):
@@ -57,7 +60,7 @@ class PackagingTest(ModuleStoreTestCase):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.static = directory / "static"
         self.enterContext(override_settings(STATICFILES_DIRS=[str(self.static)], STATIC_ROOT=str(directory / "root")))
-        for name in (*PAGE_SCRIPTS[:-1], *map(CATALOGUE.format, ("en", "fr", "de-de"))):
+        for name in (*PAGE_SCRIPTS[:-1], MATHJAX, *map(CATALOGUE.format, ("en", "fr", "de-de"))):
             self.write(name, f"/* {name} */".encode())
         DarkLangConfig.objects.create(released_languages="fr,de-de", enabled=True)
         self.course_key = CourseFactory.create().id
@@ -165,6 +168,51 @@ class PackagingTest(ModuleStoreTestCase):
 
                 assert f'<script src="../shared/{shared.content_hash}/{CATALOGUE.format(catalogue)}">' in page.decode()
                 assert CATALOGUE.format(catalogue) in shared.files
+
+    def test_a_page_loads_mathjax_only_when_the_block_has_math_outside_pre_code_and_script(self):
+        cases = [
+            (r"<p>\(x\)</p>", True),
+            ("<p>[mathjaxinline]x[/mathjaxinline]</p>", True),
+            (r"<p>\[x\]</p>", True),
+            ("<p>[mathjax]x[/mathjax]</p>", True),
+            (r'<div data-content="&lt;p&gt;\(x\)&lt;/p&gt;"></div>', True),  # markup the block's script inserts
+            (r"<pre>a</pre><p>\(x\)</p><pre>b</pre>", True),
+            (r"<pre-example>\(x\)</pre-example><pre>b</pre>", True),  # not a pre element
+            (r"<!-- <pre> --><p>\(x\)</p><!-- </pre> -->", True),
+            (r"<style>/* <pre> */</style><p>\(x\)</p>", True),  # a pre not closed
+            (r"<p>\begin{align}a &= b\end{align}</p>", True),
+            ("<p>`sqrt(x)`</p>", True),
+            ("<p>$x$ and $$y$$</p>", False),
+            (r"<p>\)x\(</p>", False),
+            (r"<p>\(x\]</p>", False),
+            ("<pre>\n\\(x\\)\n</pre>", False),
+            (r'<code class="tex">\[x\]</code>', False),
+            (r'<script type="text/template">\(x\)</script>', False),
+        ]
+
+        for content, has_math in cases:
+            with self.subTest(content=content):
+                page = build_archive(rendering(Fragment(content)), self.collector, self.shared).files[INDEX].decode()
+
+                assert (MATHJAX in page, "window.MathJax" in page) == (has_math, has_math)
+
+    def test_a_page_with_math_configures_mathjax_like_the_lms_before_loading_it(self):
+        page = build_archive(rendering(Fragment(r"<p>\(x\)</p>")), self.collector, self.shared).files[INDEX].decode()
+
+        head, mathjax = page.partition("</head>")[0], f'<script src="../shared/{self.shared.content_hash}/{MATHJAX}">'
+        assert json.loads(re.search(r"window\.MathJax = (.*);", head)[1]) == {
+            "tex": {
+                "inlineMath": [["\\(", "\\)"], ["[mathjaxinline]", "[/mathjaxinline]"]],
+                "displayMath": [["\\[", "\\]"], ["[mathjax]", "[/mathjax]"]],
+            },
+            "asciimath": {"delimiters": [["`", "`"]]},
+            "options": {"ignoreHtmlClass": "tex2jax_ignore", "processHtmlClass": "tex2jax_process"},
+            "output": {"displayOverflow": "linebreak"},
+        }
+        assert 'mjx-container[display="true"] { overflow-x: auto; overflow-y: hidden; }' in head
+        assert 'window.addEventListener("resize"' in head
+        assert "MathJax.startup.document.rerenderPromise(MathJax._.core.MathItem.STATE.METRICS);" in head
+        assert head.index("window.MathJax") < head.index(mathjax)
 
     def test_the_archive_runtime_defines_the_class_the_render_names(self):
         assert f"window.{RUNTIME_CLASS} = {{v1: v1}};" in self.shared.files[PAGE_SCRIPTS[-1]].decode()

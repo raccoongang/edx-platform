@@ -29,7 +29,7 @@ from .. import api, manifest
 from ..assets import EXTERNAL, TOO_LARGE, AssetCollector
 from ..blocks import STAFF_ONLY
 from ..models import OfflineArchive, OfflineSharedArchive
-from ..packaging import CATALOGUE, INDEX, PAGE_SCRIPTS, Archive, build_shared_archive
+from ..packaging import CATALOGUE, INDEX, MATHJAX, PAGE_SCRIPTS, Archive, build_shared_archive
 from ..storage import archive_path, get_archive_storage, shared_archive_path
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase, canonical, forget_the_shared_archive
@@ -76,7 +76,7 @@ class GenerateBlockTest(OfflineContentTestCase):
         super().setUp()
         self.static = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(override_settings(STATICFILES_DIRS=[str(self.static)], STATIC_ROOT=str(self.static / "root")))
-        for name in (*PAGE_SCRIPTS[:-1], CATALOGUE.format("en")):  # the last page script is the application's
+        for name in (*PAGE_SCRIPTS[:-1], MATHJAX, CATALOGUE.format("en")):  # the last page script is the application's
             (self.static / name).parent.mkdir(parents=True, exist_ok=True)
             (self.static / name).write_bytes(b"/* platform */")
         forget_the_shared_archive()
@@ -236,10 +236,10 @@ class GenerateBlockTest(OfflineContentTestCase):
         with mock.patch.object(api, "_AssetCollector", side_effect=ValueError("site")), \
                 self.assertLogs(api.log, "ERROR"):
             collector = self.generate()
-        (self.static / PAGE_SCRIPTS[0]).unlink()
+        (self.static / MATHJAX).unlink()
         with self.assertLogs(api.log, "ERROR"):
             missing = self.generate()
-        (self.static / PAGE_SCRIPTS[0]).write_bytes(b"/* platform */")
+        (self.static / MATHJAX).write_bytes(b"/* platform */")
         self.publish(DECLINE)
         self.generate()
         self.publish(FAIL)
@@ -253,7 +253,7 @@ class GenerateBlockTest(OfflineContentTestCase):
             kept = self.generate()
 
         assert (collector.status, collector.detail) == (FAILED, "ValueError: site")
-        assert (missing.status, missing.detail) == (FAILED, f"MissingPlatformFile: {PAGE_SCRIPTS[0]}")
+        assert (missing.status, missing.detail) == (FAILED, f"MissingPlatformFile: {MATHJAX}")
         assert (declined.status, declined.detail) == (FAILED, "ValueError: broken")
         assert (kept.status, kept.path, kept.generated_at, kept.built_on) == (
             GENERATED, generated.path, generated.generated_at, generated.built_on
