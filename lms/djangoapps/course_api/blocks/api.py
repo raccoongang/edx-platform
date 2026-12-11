@@ -82,14 +82,7 @@ def get_blocks(
     )
 
     if user is not None:
-        transformers += course_blocks_api.get_course_block_access_transformers(user)
-        transformers += [
-            MilestonesAndSpecialExamsTransformer(
-                include_special_exams=include_special_exams,
-                include_gated_sections=include_gated_sections
-            ),
-            HiddenContentTransformer()
-        ]
+        transformers += get_user_access_transformers(user, include_special_exams, include_gated_sections)
     else:
         transformers += [course_blocks_api.visibility.VisibilityTransformer()]
 
@@ -152,6 +145,26 @@ def get_blocks(
 
     # return serialized data
     return serializer.data
+
+
+def get_user_access_transformers(user, include_special_exams=False, include_gated_sections=False):
+    """
+    Return the transformers that decide which blocks the course blocks API gives a user.
+
+    Arguments:
+        user (User): The user whose blocks are transformed.
+        include_special_exams (bool): Whether to keep special exams, which are otherwise removed.
+        include_gated_sections (bool): Whether to keep the subsections whose prerequisites the user has not met, which
+            are otherwise removed.
+    """
+    return [
+        *course_blocks_api.get_course_block_access_transformers(user),
+        MilestonesAndSpecialExamsTransformer(
+            include_special_exams=include_special_exams,
+            include_gated_sections=include_gated_sections
+        ),
+        HiddenContentTransformer(),
+    ]
 
 
 def get_block_metadata(block, includes=()):

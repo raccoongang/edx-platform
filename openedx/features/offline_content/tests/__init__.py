@@ -1,0 +1,27 @@
+"""
+Tests of the offline content application, and the fixtures that other applications' tests use: outside the
+application, code imports only ``api.py``, ``data.py`` and this package.
+"""
+from uuid import uuid4
+
+from django.utils import timezone
+from opaque_keys.edx.keys import UsageKey
+
+from ..models import OfflineArchive, OfflineCourse
+from ..toggles import ENABLE_OFFLINE_CONTENT
+
+__all__ = ["ENABLE_OFFLINE_CONTENT", "add_archive"]
+
+
+def add_archive(usage_key: UsageKey, size: int = 1000) -> OfflineArchive:
+    """
+    Record a generated archive of ``size`` bytes for the block ``usage_key`` and return its row.
+
+    The block's course gets a row, with a version, when it has none.
+    """
+    course = OfflineCourse.objects.get_or_create(course_key=usage_key.course_key, defaults={"version": uuid4().hex})[0]
+
+    return OfflineArchive.objects.create(
+        course=course, usage_key=usage_key, block_type=usage_key.block_type, status=OfflineArchive.Status.GENERATED,
+        path=f"offline_content/{uuid4().hex}.zip", size=size, generated_at=timezone.now(),
+    )

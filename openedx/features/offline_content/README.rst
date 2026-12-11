@@ -5,7 +5,7 @@ Archives of course blocks that the Open edX mobile applications download and ren
 them when a course is published and the LMS announces them through the mobile API; the design is in `ADR-003`_.
 What exists today is the manifest of the archives and its lifecycle, and the generation of the archives: the render
 of one block's ``content_view``, the collection of the files it references, the packaging of its archive and its
-storage; serving them follows.
+storage, and the LMS endpoints that serve the archives.
 
 Other code imports only ``api.py`` and the data classes of ``data.py``. The manifest's models are in ``models.py``,
 every read and write of them is in ``manifest.py``, and the Django admin shows them read-only under *Offline
@@ -27,6 +27,21 @@ the CMS workers ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless one for 
 started (a key in the default cache says so); that task queues one task per block to render, under the same rule.
 ``OFFLINE_CONTENT_MAX_FILE_SIZE`` and ``OFFLINE_CONTENT_MAX_ARCHIVE_SIZE`` (CMS settings) cap the course files an
 archive collects; a file left out is linked to on the LMS of the course's site, where it opens with a connection.
+
+Serving the archives
+--------------------
+
+A user may open a block now when they have an active enrollment in the course or are its staff, may load the course on
+mobile, and have the block among their course blocks as the course blocks API transforms them, with gated subsections
+and special exams left out, without an authorization denial (``access.py``). The LMS serves a block's archive at
+``/api/offline_content/v1/archives/<usage key>`` only then, and while offline content is enabled for the course. Any
+authenticated user gets a shared archive at ``/api/offline_content/v1/shared_archives/<id>``. Every refusal is a 404
+(``views.py``).
+
+A deployment keeps the archives private with a private bucket in ``STORAGES["offline_content"]`` whose URLs are signed
+for a few minutes (S3's query-string authentication with a short ``querystring_expire``, as the platform's report
+storage is configured): the LMS redirects a download there. With a file system storage the LMS streams the file. The
+default storage serves its files as the platform's other media are served.
 
 Running the command
 -------------------

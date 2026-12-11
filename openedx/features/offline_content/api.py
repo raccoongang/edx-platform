@@ -111,6 +111,19 @@ def get_generated_archives(usage_keys: Iterable[UsageKey]) -> dict[UsageKey, Gen
     return {archive.usage_key: archive for archive in _manifest.generated_archives(usage_keys)}
 
 
+def get_shared_archive_path(shared_archive_id: str) -> str | None:
+    """
+    Return the name in the storage of the shared archive ``shared_archive_id``, its content hash, or None when there is
+    no such shared archive.
+
+    The name derives from the hash the row holds: the database may match an id that differs in case.
+    """
+    if (content_hash := _manifest.stored_shared_archive_hash(shared_archive_id)) is None:
+        return None
+
+    return _shared_archive_path(content_hash)
+
+
 def generate_course(course_key: CourseKey, rebuild: bool = False) -> PassResult:
     """
     Bring the manifest of ``course_key`` in line with its published branch and enqueue the renders it needs.

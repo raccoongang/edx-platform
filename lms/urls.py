@@ -1076,6 +1076,11 @@ urlpatterns += [
     path('api/course_experience/', include('openedx.features.course_experience.api.v1.urls')),
 ]
 
+# Offline content: the archives the mobile applications download
+urlpatterns += [
+    path('api/offline_content/', include('openedx.features.offline_content.urls')),
+]
+
 # Bulk User Retirement API urls
 if settings.ENABLE_BULK_USER_RETIREMENT:
     urlpatterns += [

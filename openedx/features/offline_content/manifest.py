@@ -170,6 +170,14 @@ def shared_archive_id(content_hash: str) -> int | None:
     return OfflineSharedArchive.objects.filter(content_hash=content_hash).values_list("pk", flat=True).first()
 
 
+def stored_shared_archive_hash(content_hash: str) -> str | None:
+    """
+    Return the content hash of the shared archive row that ``content_hash`` matches as the row holds it, or None when
+    no row matches.
+    """
+    return OfflineSharedArchive.objects.filter(content_hash=content_hash).values_list("content_hash", flat=True).first()
+
+
 def add_shared_archive(content_hash: str, size: int) -> int:
     """
     Return the id of the row of the shared archive ``content_hash``, inserted when it has none.
