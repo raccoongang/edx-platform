@@ -5,7 +5,7 @@ Archives of course blocks that the Open edX mobile applications download and ren
 them when a course is published and the LMS announces them through the mobile API; the design is in `ADR-003`_.
 What exists today is the manifest of the archives and its lifecycle; the generation of the archives: the render of one
 block's ``content_view``, the collection of the files it references, the packaging of its archive and its storage; and
-in the LMS, the endpoints that serve the archives and the mobile API's fields that announce them.
+in the LMS, the endpoints that serve the archives and the mobile API's fields and downloads page that announce them.
 
 Other code imports only ``api.py`` and the data classes of ``data.py``. The manifest's models are in ``models.py``,
 every read and write of them is in ``manifest.py``, and the Django admin shows them read-only under *Offline
@@ -40,7 +40,11 @@ authenticated user gets a shared archive at ``/api/offline_content/v1/shared_arc
 
 The mobile course blocks API v4 (``/api/mobile/v4/course_info/blocks/``) announces them: the course's
 ``offline_content_version`` and ``shared_archives`` and, on each block with an archive that the requested user may
-open, ``offline_download {file_url, last_modified, file_size}``, where ``file_url`` is the download endpoint.
+open, ``offline_download {file_url, last_modified, file_size}``, where ``file_url`` is the download endpoint. The
+downloads page (``/api/mobile/v1/download_courses/<username>``) lists the user's courses with their
+``offline_content_version``, ``total_size`` and the same ``shared_archives``. Both read the manifest through
+``api.py``, the version before the archives, so that an archive that changes meanwhile comes with the older version
+and the application looks again.
 
 A deployment keeps the archives private with a private bucket in ``STORAGES["offline_content"]`` whose URLs are signed
 for a few minutes (S3's query-string authentication with a short ``querystring_expire``, as the platform's report

@@ -266,7 +266,8 @@ class BlocksInfoInCourseView(BlocksInCourseView):
             for the course or it has none.
         shared_archives: (list) v4 only. The shared archives that the pages of the course's offline archives
             load the platform's scripts from, each with id (str, the pages load it from ../shared/<id>/),
-            file_url (str) and file_size (int, bytes); empty when offline_content_version is null.
+            file_url (str) and file_size (int, bytes); empty when offline_content_version is null. The course's
+            entry in /api/mobile/v1/download_courses/<user_name> lists the same.
 
         In v4, a block in "blocks" also has, when it has an offline archive that the requested user may open now
         (see openedx/features/offline_content):

@@ -30,6 +30,7 @@ from ..models import OfflineArchive, OfflineCourse
 from ..storage import get_archive_storage
 from ..tasks import generate_for_block
 from ..toggles import ENABLE_OFFLINE_CONTENT
+from . import SHARED_ARCHIVE_SIZE, add_archive
 from .utils import FOR_UPDATE, INCAPABLE_BLOCK_TYPE, OfflineContentTestCase, canonical, row_locks_in_sql
 
 BRANCH, VERSION = "published-branch", "0123456789abcdef01234567"
@@ -126,6 +127,19 @@ class ReadApiTest(TestCase):
 
     def test_generated_archives_of_keys_not_asked_for_are_left_out(self):
         assert not api.get_generated_archives([self.course_key.make_usage_key("html", "unknown")])
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+    def test_course_downloads_read_the_versions_before_the_sizes(self):
+        course_key = CourseKey.from_string("course-v1:Org+Sized+Run")
+        row = add_archive(course_key.make_usage_key("html", "sized"), size=10)
+
+        with CaptureQueriesContext(connection) as queries:
+            downloads = api.get_course_downloads([course_key])
+
+        reads = [query["sql"] for query in queries if "offline_content_offline" in query["sql"]]
+        assert downloads[course_key].version == row.course.version
+        assert downloads[course_key].total_size == 10 + SHARED_ARCHIVE_SIZE
+        assert ["offline_content_offlinearchive" in sql for sql in reads] == [False, True]
 
 
 @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)

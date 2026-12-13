@@ -42,9 +42,11 @@ from lms.djangoapps.courseware.model_data import FieldDataCache
 from lms.djangoapps.courseware.models import StudentModule
 from lms.djangoapps.courseware.views.index import save_positions_recursively_up
 from lms.djangoapps.mobile_api.models import MobileConfig
+from lms.djangoapps.mobile_api.offline import shared_archive_entries
 from lms.djangoapps.mobile_api.utils import API_V05, API_V1, API_V2, API_V3, API_V4
 from openedx.core.djangoapps.site_configuration.helpers import get_current_site_orgs
 from openedx.features.course_duration_limits.access import check_course_expired
+from openedx.features.offline_content import api as offline_content_api
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.exceptions import ItemNotFoundError  # pylint: disable=wrong-import-order
 
@@ -668,6 +670,64 @@ class UserEnrollmentsStatus(views.APIView):
         ).values_list('context_key', flat=True).distinct()
 
         return set(context_keys)
+
+
+@mobile_view(is_user=True)
+class UserDownloadCourses(views.APIView):
+    """
+    **Use Case**
+
+        Get the courses of the user's downloads page: the active enrollments in courses of the current site's
+        organisations that the user can open on mobile, newest first, at most USER_ENROLLMENTS_LIMIT of them.
+
+    **Example Request**
+
+        GET /api/mobile/{api_version}/download_courses/<user_name>
+
+    **Response Values**
+
+        A list with a dictionary per course:
+
+        * course_id, course_name, course_image (str): as in the course enrollments API.
+        * offline_content_version (str): as in the course blocks API v4; null when the course has none.
+        * total_size (int): bytes of the course's offline archives and of the shared archives they use, for the
+          course as a whole, without video.
+        * shared_archives (list): the shared archives they use, each with id (str), file_url (str), file_size (int).
+
+    **Example Response**
+
+        [{"course_id": "course-v1:a+a+a", "course_name": "a", "course_image": "/asset-v1:a+a+a+type@asset+block@i.jpg",
+          "offline_content_version": "5a0f6b3c2d1e4f8a9b7c6d5e4f3a2b1c", "total_size": 2415919,
+          "shared_archives": [{"id": "9f86d0", "file_size": 1048576,
+                               "file_url": "https://lms.example.com/api/offline_content/v1/shared_archives/9f86d0"}]}]
+    """
+
+    USER_ENROLLMENTS_LIMIT = 500
+
+    def get(self, request, *args, **kwargs) -> Response:
+        """
+        Gets the user's courses with their offline content.
+        """
+        enrollments = CourseEnrollment.enrollments_for_user(request.user).select_related('course').order_by('-created')
+        orgs = get_current_site_orgs()
+        courses = [
+            enrollment.course_overview for enrollment in enrollments[:self.USER_ENROLLMENTS_LIMIT]
+            if (not orgs or enrollment.course_overview.org in orgs)
+            and is_mobile_available_for_user(request.user, enrollment.course_overview)
+        ]
+        downloads = offline_content_api.get_course_downloads(course.id for course in courses)
+
+        return Response([
+            {
+                'course_id': str(course.id),
+                'course_name': course.display_name,
+                'course_image': course.course_image_url,
+                'offline_content_version': downloads[course.id].version,
+                'total_size': downloads[course.id].total_size,
+                'shared_archives': shared_archive_entries(downloads[course.id].shared_archives, request),
+            }
+            for course in courses
+        ])
 
 
 class UserCourseEnrollmentsV4Pagination(DefaultPagination):

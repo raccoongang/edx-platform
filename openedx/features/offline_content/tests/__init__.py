@@ -16,9 +16,12 @@ __all__ = ["ENABLE_OFFLINE_CONTENT", "SHARED_ARCHIVE_SIZE", "add_archive"]
 SHARED_ARCHIVE_SIZE = 100
 
 
-def add_archive(usage_key: UsageKey, size: int = 1000, shared_archive_id: str = "0" * 64) -> OfflineArchive:
+def add_archive(
+    usage_key: UsageKey, size: int = 1000, shared_archive_id: str = "0" * 64, status: str = "generated",
+) -> OfflineArchive:
     """
-    Record a generated archive of ``size`` bytes for the block ``usage_key`` and return its row.
+    Record an archive of ``size`` bytes for the block ``usage_key``, generated unless ``status`` says otherwise, and
+    return its row.
 
     The block's course gets a row, with a version, when it has none, and the archive uses the shared archive
     ``shared_archive_id``, recorded with :data:`SHARED_ARCHIVE_SIZE` bytes when it has none.
@@ -29,6 +32,6 @@ def add_archive(usage_key: UsageKey, size: int = 1000, shared_archive_id: str = 
     )[0]
 
     return OfflineArchive.objects.create(
-        course=course, usage_key=usage_key, block_type=usage_key.block_type, status=OfflineArchive.Status.GENERATED,
+        course=course, usage_key=usage_key, block_type=usage_key.block_type, status=status,
         path=f"offline_content/{uuid4().hex}.zip", size=size, generated_at=timezone.now(), shared_archive=shared,
     )

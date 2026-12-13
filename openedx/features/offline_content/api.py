@@ -1,8 +1,8 @@
 """
 Python API of the offline content application: the only module other code imports, besides ``data.py``.
 
-The read functions make one query of the manifest each; a key with a branch or a version stands for the key without
-them.
+The read functions make one query of the manifest each, :func:`get_course_downloads` two; a key with a branch or a
+version stands for the key without them.
 """
 import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import partial
 from typing import NamedTuple
 
+from attrs import evolve
 from celery import Task
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
@@ -30,7 +31,7 @@ from xmodule.modulestore.django import modulestore
 from . import blocks as _blocks
 from . import manifest as _manifest
 from .assets import AssetCollector as _AssetCollector
-from .data import GeneratedArchive, Outcome, PassResult, SharedArchive
+from .data import CourseDownloads, GeneratedArchive, Outcome, PassResult, SharedArchive
 from .models import OfflineArchive as _OfflineArchive
 from .packaging import Archive as _Archive
 from .packaging import build_archive as _build_archive
@@ -157,6 +158,23 @@ def get_course_shared_archives(course_key: CourseKey) -> tuple[SharedArchive, ..
     The caller checks that offline content is enabled for the course.
     """
     return _manifest.course_shared_archives(course_key)
+
+
+def get_course_downloads(course_keys: Iterable[CourseKey]) -> dict[CourseKey, CourseDownloads]:
+    """
+    Return the offline content of each of ``course_keys`` as the mobile downloads page lists it, from the manifest
+    alone: the version as :func:`get_course_version` gives it, then the sizes of the courses that have one.
+
+    The flag is read only for the courses that have a row.
+    """
+    course_keys = list(course_keys)
+    versions = {
+        course_key: version for course_key, version in get_course_versions(course_keys).items()
+        if _is_offline_content_enabled(course_key)
+    }
+    sizes = _manifest.course_sizes(versions)  # read after the versions
+
+    return {key: evolve(sizes.get(key, CourseDownloads()), version=versions.get(key)) for key in course_keys}
 
 
 def shared_archive_url(shared_archive_id: str, request: HttpRequest) -> str:

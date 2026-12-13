@@ -22,6 +22,22 @@ class SharedArchive:
 
 
 @frozen
+class CourseDownloads:
+    """
+    The offline content of a course as the mobile downloads page lists it; empty when the course has none.
+
+    Attributes:
+        version: the version of the course's offline content, or None.
+        total_size: the size in bytes of the course's generated archives and of the shared archives they use, each
+            counted once.
+        shared_archives: the shared archives the course's archives use.
+    """
+    version: str | None = None
+    total_size: int = 0
+    shared_archives: tuple[SharedArchive, ...] = ()
+
+
+@frozen
 class GeneratedArchive:
     """
     The offline archive of one block.

@@ -6,17 +6,18 @@ first, before any archive row: writers of one course run one at a time, never wa
 orders, and what a writer reads after taking the lock is what it writes against. A block task renders before it
 takes the lock and reads its row again under it.
 """
+from collections import defaultdict
 from collections.abc import Collection, Iterable
 from datetime import datetime
 from itertools import batched
 from typing import NamedTuple
 from uuid import uuid4
 
-from django.db.models import QuerySet
+from django.db.models import QuerySet, Sum
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 
-from .data import GeneratedArchive, SharedArchive
+from .data import CourseDownloads, GeneratedArchive, SharedArchive
 from .models import OfflineArchive, OfflineCourse, OfflineSharedArchive
 
 # Rows per statement of the row operations, and course keys per page when courses are listed
@@ -127,6 +128,28 @@ def _generated_archives(rows: QuerySet) -> list[GeneratedArchive]:
         GeneratedArchive(usage_key=usage_key, path=path, size=size, last_modified=generated_at)
         for usage_key, path, size, generated_at in rows.values_list("usage_key", "path", "size", "generated_at")
     ]
+
+
+def course_sizes(course_keys: Iterable[CourseKey]) -> dict[CourseKey, CourseDownloads]:
+    """
+    Return the total size and the shared archives of ``course_keys``, without a version, in one query. Every generated
+    archive has a shared archive, which the total counts once per course.
+
+    Returns:
+        The offline content of each course by course key; a course without a generated archive is left out.
+    """
+    rows = (
+        OfflineArchive.objects.filter(course__course_key__in=course_keys, status=OfflineArchive.Status.GENERATED)
+        .values_list("course__course_key", "shared_archive__content_hash", "shared_archive__size")
+        .annotate(Sum("size"))
+    )
+    sizes, shared = defaultdict(int), defaultdict(list)
+
+    for course_key, content_hash, shared_size, size in rows:  # a row per course and shared archive
+        sizes[course_key] += size + shared_size
+        shared[course_key].append(SharedArchive(content_hash, shared_size))
+
+    return {key: CourseDownloads(total_size=size, shared_archives=tuple(shared[key])) for key, size in sizes.items()}
 
 
 def ensure_course(course_key: CourseKey) -> int:

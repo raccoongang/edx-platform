@@ -11,11 +11,14 @@ import ddt
 import pytz
 from completion.models import BlockCompletion
 from completion.test_utils import CompletionWaffleTestMixin, submit_completions_for_testing
-from django.db import transaction
+from django.db import connection, transaction
 from django.template import defaultfilters
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import now
+from edx_toggles.toggles.testutils import override_waffle_flag
 from milestones.tests.utils import MilestonesTestCaseMixin
 from opaque_keys.edx.keys import CourseKey
 from rest_framework import status
@@ -39,17 +42,21 @@ from lms.djangoapps.mobile_api.testutils import (
 from lms.djangoapps.mobile_api.users.enums import EnrollmentStatuses
 from lms.djangoapps.mobile_api.utils import API_V05, API_V1, API_V2, API_V3, API_V4
 from openedx.core.djangoapps.discussions.models import DiscussionsConfiguration
+from openedx.core.djangoapps.site_configuration.tests.test_util import with_site_configuration_context
 from openedx.core.lib.courses import course_image_url
 from openedx.features.course_duration_limits.models import CourseDurationLimitConfig
 from openedx.features.course_experience.tests.views.helpers import add_course_mode
+from openedx.features.offline_content.tests import ENABLE_OFFLINE_CONTENT, SHARED_ARCHIVE_SIZE, add_archive
 from xmodule.course_block import DEFAULT_START_DATE  # pylint: disable=wrong-import-order
 from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-import-order
     BlockFactory,
     CourseFactory,
+    check_mongo_calls,
 )
 
 from .. import errors
 from .serializers import CourseEnrollmentSerializer, CourseEnrollmentSerializerv05
+from .views import UserDownloadCourses
 
 
 @ddt.ddt
@@ -1544,3 +1551,152 @@ class TestUserEnrollmentsStatus(MobileAPITestCase, MobileAuthUserTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         self.assertListEqual(response.data, expected_response)  # noqa: PT009
+
+
+@override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+class TestUserDownloadCourses(MobileAPITestCase, MobileAuthUserTestMixin, MilestonesTestCaseMixin):
+    """
+    Tests for /api/mobile/{api_version}/download_courses/<user_name>
+    """
+
+    REVERSE_INFO = {'name': 'download-courses', 'params': ['username', 'api_version']}
+
+    def add_course(self, org='edX', archive_sizes=(), mobile_available=True):
+        """
+        Enroll the user in a new course with a generated archive of each of ``archive_sizes``; return the course.
+        """
+        course = CourseFactory.create(org=org, mobile_available=mobile_available)
+        for number, size in enumerate(archive_sizes):
+            add_archive(course.id.make_usage_key('html', f'html_{number}'), size=size)
+        self.enroll(course.id)
+        return course
+
+    def course_ids(self):
+        """
+        The ids of the courses that the user's downloads page lists, in order.
+        """
+        return [course['course_id'] for course in self.api_response().data]
+
+    def queries(self):
+        """
+        The queries of a request once the caches are filled: the reads of offline content's flag for a course, and the
+        others.
+        """
+        self.api_response()
+        with CaptureQueriesContext(connection) as queries:
+            self.api_response()
+        flag = [
+            query for query in queries
+            if 'waffleflagcourseoverride' in query['sql'] and 'offline_content.enable_offline_content' in query['sql']
+        ]
+        return {'flag': flag, 'other': [query for query in queries if query not in flag]}
+
+    def test_the_offline_content_of_each_course(self):
+        self.login_and_enroll()
+        archive = add_archive(self.course.id.make_usage_key('html', 'one'), size=10, shared_archive_id='a' * 64)
+        add_archive(self.course.id.make_usage_key('html', 'two'), size=20, shared_archive_id='a' * 64)
+        add_archive(self.course.id.make_usage_key('html', 'three'), size=30, shared_archive_id='b' * 64)
+
+        [course] = self.api_response().data
+
+        assert sorted(course.pop('shared_archives'), key=lambda shared: shared['id']) == [
+            {
+                'id': shared_archive_id,
+                'file_url': f'http://testserver/api/offline_content/v1/shared_archives/{shared_archive_id}',
+                'file_size': SHARED_ARCHIVE_SIZE,
+            }
+            for shared_archive_id in ('a' * 64, 'b' * 64)
+        ]
+        assert course == {
+            'course_id': str(self.course.id),
+            'course_name': self.course.display_name,
+            'course_image': course_image_url(self.course),
+            'offline_content_version': archive.course.version,
+            'total_size': 10 + 20 + 30 + 2 * SHARED_ARCHIVE_SIZE,
+        }
+
+    def test_the_version_is_the_course_blocks_api_version(self):
+        self.login()
+        course = self.add_course()
+        add_archive(course.id.make_usage_key('html', 'pending'), status='pending')
+        blocks = self.client.get(
+            reverse('blocks_info_in_course', kwargs={'api_version': API_V4}),
+            {'course_id': str(course.id), 'username': self.username},
+        )
+
+        [listed] = self.api_response().data
+
+        assert listed['offline_content_version'] is not None
+        assert listed['offline_content_version'] == blocks.data['offline_content_version']
+
+    def test_a_course_without_archives_has_no_offline_content(self):
+        self.login_and_enroll()
+
+        [course] = self.api_response().data
+
+        assert (course['offline_content_version'], course['total_size'], course['shared_archives']) == (None, 0, [])
+
+    def test_newest_enrollment_first(self):
+        self.login()
+        older, newer = self.add_course(), self.add_course()
+        CourseEnrollment.objects.filter(course_id=older.id).update(created=now() - datetime.timedelta(days=1))
+
+        assert self.course_ids() == [str(newer.id), str(older.id)]
+
+    def test_courses_of_other_organisations_are_left_out(self):
+        self.login()
+        ours = self.add_course(org='OrgA')
+        self.add_course(org='OrgB')
+
+        with with_site_configuration_context(configuration={'course_org_filter': ['OrgA']}):
+            assert self.course_ids() == [str(ours.id)]
+
+    def test_at_most_user_enrollments_limit_courses(self):
+        self.login()
+        older, newer = self.add_course(), self.add_course()
+        CourseEnrollment.objects.filter(course_id=older.id).update(created=now() - datetime.timedelta(days=1))
+
+        with patch.object(UserDownloadCourses, 'USER_ENROLLMENTS_LIMIT', 1):
+            assert self.course_ids() == [str(newer.id)]
+
+    def test_a_course_not_available_on_mobile_is_left_out(self):
+        self.login()
+        self.add_course(mobile_available=False)
+
+        assert not self.course_ids()
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, False)
+    def test_nothing_counts_with_the_flag_off(self):
+        self.login()
+        self.add_course(archive_sizes=[10])
+
+        [course] = self.api_response().data
+
+        assert (course['offline_content_version'], course['total_size'], course['shared_archives']) == (None, 0, [])
+
+    def test_reads_no_course_content(self):
+        self.login()
+        self.add_course(archive_sizes=[10])
+
+        with check_mongo_calls(0):
+            self.api_response()
+
+    def test_only_the_flag_of_each_course_with_offline_content_adds_queries(self):
+        self.login()
+        self.add_course(archive_sizes=[10])
+        one = self.queries()
+        for archive_sizes in ([10], [10], [], []):
+            self.add_course(archive_sizes=archive_sizes)
+
+        three = self.queries()
+
+        assert len(three['flag']) == len(one['flag']) + 2
+        assert len(three['other']) == len(one['other'])
+
+    def test_with_or_without_a_trailing_slash(self):
+        self.login()
+        url = self.reverse_url()
+
+        assert url == f'/api/mobile/v1/download_courses/{self.username}'
+        assert self.client.get(url).status_code == 200
+        assert self.client.get(f'{url}/').status_code == 200
