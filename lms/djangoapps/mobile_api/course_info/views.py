@@ -27,11 +27,14 @@ from lms.djangoapps.mobile_api.course_info.serializers import (
     CourseInfoOverviewSerializer,
     MobileCourseEnrollmentSerializer,
 )
+from lms.djangoapps.mobile_api.offline import shared_archive_entries
+from lms.djangoapps.mobile_api.utils import API_V4
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangoapps.video_pipeline.config.waffle import DEPRECATE_YOUTUBE
 from openedx.core.lib.api.view_utils import view_auth_classes
 from openedx.core.lib.xblock_utils import get_course_update_items
 from openedx.features.course_experience import ENABLE_COURSE_GOALS
+from openedx.features.offline_content import api as offline_content_api
 
 from ..decorators import mobile_course_access, mobile_view
 from .utils import get_user_certificate_download_url
@@ -200,7 +203,7 @@ class BlocksInfoInCourseView(BlocksInCourseView):
 
     **Example requests**:
 
-        This api works with all versions {api_version}, you can use: v0.5, v1, v2 or v3
+        This api works with all versions {api_version}, you can use: v0.5, v1, v2, v3 or v4
 
         GET /api/mobile/{api_version}/course_info/blocks/?course_id=<course_id>
         GET /api/mobile/{api_version}/course_info/blocks/?course_id=<course_id>
@@ -258,6 +261,26 @@ class BlocksInfoInCourseView(BlocksInCourseView):
             Included here:
                 * uri: The location of the user's certificate
         is_self_paced: (bool) Indicates if the course is self paced
+        offline_content_version: (str) v4 only. The version of the course's offline content, an opaque string
+            that changes whenever an offline archive of the course does; null when offline content is disabled
+            for the course or it has none.
+        shared_archives: (list) v4 only. The shared archives that the pages of the course's offline archives
+            load the platform's scripts from, each with id (str, the pages load it from ../shared/<id>/),
+            file_url (str) and file_size (int, bytes); empty when offline_content_version is null.
+
+        In v4, a block in "blocks" also has, when it has an offline archive that the requested user may open now
+        (see openedx/features/offline_content):
+
+        offline_download: (dict) The block's offline archive, a ZIP with index.html and assets/:
+            * file_url: (str) The LMS URL to download it from with the user's credentials.
+            * last_modified: (str) Identifies the archive's version; compare it as an opaque string.
+            * file_size: (int) The archive's size in bytes.
+
+            "offline_download": {
+                "file_url": "https://lms.example.com/api/offline_content/v1/archives/block-v1:a+a+a+type@html+block@b",
+                "last_modified": "2026-11-03T10:00:00.123456Z",
+                "file_size": 4321
+            }
 
         Body consists of the following fields, you received this response if you use
         'return_type=list' in query params:
@@ -322,6 +345,11 @@ class BlocksInfoInCourseView(BlocksInCourseView):
         """
 
         api_version = self.kwargs.get('api_version')
+        offline_content = api_version == API_V4 and request.GET.get('return_type', 'dict') == 'dict'
+        # Read before the blocks: an archive committed while they are collected comes with the older version, so the
+        # application looks again.
+        offline_content_version = self._get_offline_content_version(request) if offline_content else None
+
         if api_version is None or api_version in ['v0.5', 'v1', 'v2', 'v3']:
             response = super().list(request, kwargs)
         else:
@@ -378,6 +406,18 @@ class BlocksInfoInCourseView(BlocksInCourseView):
                     'enrollment_details': MobileCourseEnrollmentSerializer(user_enrollment).data,
                 })
 
+            if offline_content:
+                course_data['offline_content_version'] = offline_content_version
+                course_data['shared_archives'] = []
+
+                if offline_content_version is not None:
+                    course_data['shared_archives'] = shared_archive_entries(
+                        offline_content_api.get_course_shared_archives(course_key), request,
+                    )
+
+                    if requested_user:
+                        self._add_offline_downloads(request, requested_user, course_key, response.data['blocks'])
+
             course_data.update(CourseInfoOverviewSerializer(course_overview, context=course_info_context).data)
 
             response.data.update(course_data)
@@ -420,6 +460,31 @@ class BlocksInfoInCourseView(BlocksInCourseView):
                         }
                     }
                 )
+
+    @staticmethod
+    def _get_offline_content_version(request) -> str | None:
+        """
+        Return the offline content version of the requested course; None for a course key that ``list`` refuses.
+        """
+        try:
+            course_key = CourseKey.from_string(request.query_params.get('course_id', ''))
+        except InvalidKeyError:
+            return None
+
+        return offline_content_api.get_course_version(course_key)
+
+    @staticmethod
+    def _add_offline_downloads(request, user, course_key: CourseKey, blocks: dict[str, dict]) -> None:
+        """
+        Add ``offline_download`` to the blocks of the response that have an offline archive ``user`` may open now.
+        """
+        for usage_key, archive in offline_content_api.get_archives_user_may_open(user, course_key).items():
+            if (block := blocks.get(str(usage_key))) is not None:
+                block['offline_download'] = {
+                    'file_url': offline_content_api.archive_url(usage_key, request),
+                    'last_modified': archive.last_modified,
+                    'file_size': archive.size,
+                }
 
     @staticmethod
     def _id_to_label(section_breakdown: List[Dict]) -> Dict[str, str]:  # noqa: UP006

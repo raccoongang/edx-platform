@@ -9,6 +9,19 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 
 
 @frozen
+class SharedArchive:
+    """
+    A shared archive: the platform's scripts that the pages of block archives load.
+
+    Attributes:
+        id: its content hash, which names it: a page loads its files from ``../shared/<id>/``.
+        size: its size in bytes.
+    """
+    id: str
+    size: int
+
+
+@frozen
 class GeneratedArchive:
     """
     The offline archive of one block.

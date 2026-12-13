@@ -1,7 +1,8 @@
 """
 Python API of the offline content application: the only module other code imports, besides ``data.py``.
 
-The read functions make one query each; a key with a branch or a version stands for the key without them.
+The read functions make one query of the manifest each; a key with a branch or a version stands for the key without
+them.
 """
 import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -12,8 +13,11 @@ from typing import NamedTuple
 
 from celery import Task
 from django.conf import settings
+from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.core.cache import cache
 from django.db import transaction
+from django.http import HttpRequest
+from django.urls import reverse
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from xblock.core import XBlock
@@ -26,7 +30,7 @@ from xmodule.modulestore.django import modulestore
 from . import blocks as _blocks
 from . import manifest as _manifest
 from .assets import AssetCollector as _AssetCollector
-from .data import GeneratedArchive, Outcome, PassResult
+from .data import GeneratedArchive, Outcome, PassResult, SharedArchive
 from .models import OfflineArchive as _OfflineArchive
 from .packaging import Archive as _Archive
 from .packaging import build_archive as _build_archive
@@ -109,6 +113,57 @@ def get_generated_archives(usage_keys: Iterable[UsageKey]) -> dict[UsageKey, Gen
         blocks are left out.
     """
     return {archive.usage_key: archive for archive in _manifest.generated_archives(usage_keys)}
+
+
+def get_course_version(course_key: CourseKey) -> str | None:
+    """
+    Return the offline content version of ``course_key``, or None when offline content is disabled for the course or
+    it has no row.
+    """
+    if not _is_offline_content_enabled(course_key):
+        return None
+
+    return get_course_versions([course_key]).get(course_key)
+
+
+def get_archives_user_may_open(user: User, course_key: CourseKey) -> dict[UsageKey, GeneratedArchive]:
+    """
+    Return the generated archives of ``course_key`` whose blocks ``user`` may open now, by usage key.
+
+    The caller checks that offline content is enabled for the course. The rule (:func:`.access.blocks_user_may_open`,
+    LMS only) runs only when the course has archives.
+    """
+    from .access import blocks_user_may_open  # the LMS's modules, which the CMS does not load
+
+    if not (archives := _manifest.course_generated_archives(course_key)):
+        return {}
+
+    may_open = blocks_user_may_open(user, course_key)
+
+    return {archive.usage_key: archive for archive in archives if archive.usage_key in may_open}
+
+
+def archive_url(usage_key: UsageKey, request: HttpRequest) -> str:
+    """
+    Return the absolute URL of the LMS endpoint that serves the archive of ``usage_key``.
+    """
+    return request.build_absolute_uri(reverse("offline_content:archive", kwargs={"usage_key": str(usage_key)}))
+
+
+def get_course_shared_archives(course_key: CourseKey) -> tuple[SharedArchive, ...]:
+    """
+    Return the shared archives that the generated archives of ``course_key`` use.
+
+    The caller checks that offline content is enabled for the course.
+    """
+    return _manifest.course_shared_archives(course_key)
+
+
+def shared_archive_url(shared_archive_id: str, request: HttpRequest) -> str:
+    """
+    Return the absolute URL of the LMS endpoint that serves the shared archive ``shared_archive_id``.
+    """
+    return request.build_absolute_uri(reverse("offline_content:shared_archive", args=[shared_archive_id]))
 
 
 def get_shared_archive_path(shared_archive_id: str) -> str | None:

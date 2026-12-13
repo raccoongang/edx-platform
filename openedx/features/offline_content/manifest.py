@@ -12,10 +12,11 @@ from itertools import batched
 from typing import NamedTuple
 from uuid import uuid4
 
+from django.db.models import QuerySet
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 
-from .data import GeneratedArchive
+from .data import GeneratedArchive, SharedArchive
 from .models import OfflineArchive, OfflineCourse, OfflineSharedArchive
 
 # Rows per statement of the row operations, and course keys per page when courses are listed
@@ -97,7 +98,31 @@ def generated_archives(usage_keys: Iterable[UsageKey]) -> list[GeneratedArchive]
     Returns:
         The archive of each key that has a ``generated`` row; a key without one is left out.
     """
-    rows = OfflineArchive.objects.filter(usage_key__in=usage_keys, status=OfflineArchive.Status.GENERATED)
+    return _generated_archives(OfflineArchive.objects.filter(usage_key__in=usage_keys))
+
+
+def course_generated_archives(course_key: CourseKey) -> list[GeneratedArchive]:
+    """
+    Return the archives of the ``generated`` rows of ``course_key``, in one query by course and status.
+    """
+    return _generated_archives(OfflineArchive.objects.filter(course__course_key=course_key))
+
+
+def course_shared_archives(course_key: CourseKey) -> tuple[SharedArchive, ...]:
+    """
+    Return the shared archives that the ``generated`` rows of ``course_key`` use, in one query.
+    """
+    rows = OfflineSharedArchive.objects.filter(
+        offlinearchive__course__course_key=course_key, offlinearchive__status=OfflineArchive.Status.GENERATED,
+    )
+    return tuple(SharedArchive(*row) for row in rows.distinct().values_list("content_hash", "size"))
+
+
+def _generated_archives(rows: QuerySet) -> list[GeneratedArchive]:
+    """
+    Return the archives of the ``generated`` rows among ``rows``.
+    """
+    rows = rows.filter(status=OfflineArchive.Status.GENERATED)
     return [
         GeneratedArchive(usage_key=usage_key, path=path, size=size, last_modified=generated_at)
         for usage_key, path, size, generated_at in rows.values_list("usage_key", "path", "size", "generated_at")

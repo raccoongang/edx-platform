@@ -2,34 +2,44 @@
 Tests for course_info
 """
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ddt
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.db import connection
 from django.test import RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
 from milestones.tests.utils import MilestonesTestCaseMixin
 from pytz import utc
 from rest_framework import status
 
+from common.djangoapps.course_modes.tests.factories import CourseModeFactory
 from common.djangoapps.student.tests.factories import UserFactory  # pylint: disable=unused-import
 from common.djangoapps.util.course import get_link_for_about_page
+from lms.djangoapps.course_api.blocks.api import get_blocks
 from lms.djangoapps.course_api.blocks.tests.test_views import TestBlocksInCourseView
 from lms.djangoapps.mobile_api.course_info.views import BlocksInfoInCourseView
 from lms.djangoapps.mobile_api.testutils import MobileAPITestCase, MobileAuthTestMixin, MobileCourseAccessTestMixin
-from lms.djangoapps.mobile_api.utils import API_V05, API_V1
+from lms.djangoapps.mobile_api.utils import API_V05, API_V1, API_V4
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
-from openedx.features.course_experience import ENABLE_COURSE_GOALS
+from openedx.core.lib.gating import api as gating_api
+from openedx.features.content_type_gating.helpers import CONTENT_GATING_PARTITION_ID, CONTENT_TYPE_GATE_GROUP_IDS
+from openedx.features.content_type_gating.models import ContentTypeGatingConfig
+from openedx.features.course_experience import COURSE_ENABLE_UNENROLLED_ACCESS_FLAG, ENABLE_COURSE_GOALS
+from openedx.features.offline_content import api as offline_content_api
+from openedx.features.offline_content.tests import ENABLE_OFFLINE_CONTENT, SHARED_ARCHIVE_SIZE, add_archive
+from xmodule.course_block import COURSE_VISIBILITY_PUBLIC  # pylint: disable=wrong-import-order
 from xmodule.html_block import CourseInfoBlock  # pylint: disable=wrong-import-order
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.tests.django_utils import (
     SharedModuleStoreTestCase,  # pylint: disable=wrong-import-order
 )
-from xmodule.modulestore.tests.factories import CourseFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 from xmodule.modulestore.xml_importer import import_course_from_xml  # pylint: disable=wrong-import-order
 
 User = get_user_model()
@@ -432,6 +442,144 @@ class TestBlocksInfoInCourseView(TestBlocksInCourseView, MilestonesTestCaseMixin
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         for block_info in response.data['blocks'].values():
             self.assertNotEqual('assignment_progress', block_info)  # noqa: PT009
+
+
+@override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+class TestBlocksInfoOfflineContent(MobileAPITestCase, MilestonesTestCaseMixin):
+    """
+    The offline content of the course blocks API v4 for a learner in the audit track, where graded problems are gated.
+    """
+
+    def setUp(self):
+        super().setUp()
+        ContentTypeGatingConfig.objects.create(enabled=True, enabled_as_of=datetime(2018, 1, 1))
+        for mode in ('audit', 'verified'):
+            CourseModeFactory.create(course_id=self.course.id, mode_slug=mode)
+        self.chapter = BlockFactory.create(parent=self.course, category='chapter')
+        sequential = BlockFactory.create(parent=self.chapter, category='sequential')
+        self.vertical = BlockFactory.create(parent=sequential, category='vertical')
+        self.html = self.add_block('html')
+        self.archive = add_archive(self.html, size=4321)
+        self.login_and_enroll()
+
+    def add_block(self, category, parent=None, **fields):
+        """
+        Add a block to ``parent``, the course's unit by default, and return its key.
+        """
+        block = BlockFactory.create(parent=parent or self.vertical, category=category, **fields)
+        return block.location.for_branch(None)
+
+    def blocks_response(self, api_version=API_V4, **params):
+        """
+        Request the course's blocks for the learner.
+        """
+        response = self.client.get(
+            reverse('blocks_info_in_course', kwargs={'api_version': api_version}),
+            {'course_id': str(self.course.id), 'username': self.username, 'depth': 'all', **params},
+        )
+        assert response.status_code == 200
+        return response
+
+    def test_a_block_the_user_may_open_has_its_offline_download(self):
+        response = self.blocks_response()
+
+        assert response.data['offline_content_version'] == self.archive.course.version
+        assert response.data['shared_archives'] == [{
+            'id': '0' * 64,
+            'file_url': f'http://testserver/api/offline_content/v1/shared_archives/{"0" * 64}',
+            'file_size': SHARED_ARCHIVE_SIZE,
+        }]
+        assert response.data['blocks'][str(self.html)]['offline_download'] == {
+            'file_url': f'http://testserver/api/offline_content/v1/archives/{self.html}',
+            'last_modified': self.archive.generated_at,
+            'file_size': 4321,
+        }
+
+    def test_the_version_is_read_before_the_blocks(self):
+        calls = Mock()
+        with patch.object(offline_content_api, 'get_course_version', wraps=offline_content_api.get_course_version) \
+                as version, patch('lms.djangoapps.course_api.blocks.views.get_blocks', wraps=get_blocks) as blocks:
+            calls.attach_mock(version, 'version')
+            calls.attach_mock(blocks, 'blocks')
+            self.blocks_response()
+
+        assert [name for name, _, _ in calls.mock_calls] == ['version', 'blocks']
+
+    def test_a_block_without_a_generated_archive_has_no_offline_download(self):
+        html = self.add_block('html')
+
+        assert 'offline_download' not in self.blocks_response().data['blocks'][str(html)]
+
+    def test_a_block_with_an_authorization_denial_has_no_offline_download(self):
+        full_access = {CONTENT_GATING_PARTITION_ID: [CONTENT_TYPE_GATE_GROUP_IDS['full_access']]}
+        problem = self.add_block('problem', graded=True, group_access=full_access)
+        add_archive(problem)
+
+        block = self.blocks_response().data['blocks'][str(problem)]
+
+        assert 'authorization_denial_reason' in block
+        assert 'offline_download' not in block
+
+    def test_a_block_left_out_of_the_response_stays_out(self):
+        assert str(self.html) not in self.blocks_response(block_types_filter='problem').data['blocks']
+
+    def test_a_block_in_a_subsection_whose_prerequisite_is_not_met_has_no_offline_download(self):
+        prerequisite = self.add_block('sequential', parent=self.chapter)
+        gated = BlockFactory.create(parent=self.chapter, category='sequential')
+        html = self.add_block('html', parent=BlockFactory.create(parent=gated, category='vertical'))
+        add_archive(html)
+        gating_api.add_prerequisite(self.course.id, prerequisite)
+        gating_api.set_required_content(self.course.id, gated.location.for_branch(None), prerequisite, 100, 0)
+
+        blocks = self.blocks_response(requested_fields='show_gated_sections').data['blocks']
+
+        assert 'offline_download' not in blocks[str(html)]
+
+    def test_no_offline_download_in_a_course_not_available_on_mobile(self):
+        self.course.mobile_available = False
+        self.update_course(self.course, self.user.id)
+        CourseOverview.load_from_module_store(self.course.id)
+
+        assert 'offline_download' not in self.blocks_response().data['blocks'][str(self.html)]
+
+    @override_waffle_flag(COURSE_ENABLE_UNENROLLED_ACCESS_FLAG, True)
+    def test_no_offline_download_for_a_user_not_enrolled_in_a_public_course(self):
+        self.course.course_visibility = COURSE_VISIBILITY_PUBLIC
+        self.update_course(self.course, self.user.id)
+        CourseOverview.load_from_module_store(self.course.id)
+        self.unenroll()
+
+        assert 'offline_download' not in self.blocks_response().data['blocks'][str(self.html)]
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, False)
+    def test_nothing_with_the_flag_off(self):
+        response = self.blocks_response()
+
+        assert response.data['offline_content_version'] is None
+        assert response.data['shared_archives'] == []
+        assert 'offline_download' not in response.data['blocks'][str(self.html)]
+
+    def test_v3_is_unchanged(self):
+        response = self.blocks_response(api_version='v3')
+
+        assert 'offline_content_version' not in response.data
+        assert 'offline_download' not in response.data['blocks'][str(self.html)]
+
+    def test_a_malformed_course_id_is_still_refused(self):
+        url = reverse('blocks_info_in_course', kwargs={'api_version': API_V4})
+
+        assert self.client.get(url, {'course_id': 'not-a-course', 'username': self.username}).status_code == 400
+
+    def test_one_query_reads_the_archives_of_every_block(self):
+        for _ in range(3):
+            add_archive(self.add_block('html'))
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.blocks_response()
+
+        assert len([query for query in queries if 'FROM "offline_content_offlinearchive"' in query['sql']]) == 1
+        assert len([block for block in response.data['blocks'].values() if 'offline_download' in block]) == 4
+        assert len(response.data['shared_archives']) == 1  # the four archives use one
 
 
 class TestCourseEnrollmentDetailsView(MobileAPITestCase, MilestonesTestCaseMixin):  # pylint: disable=test-inherits-tests

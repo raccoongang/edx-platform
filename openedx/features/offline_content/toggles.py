@@ -11,11 +11,11 @@ WAFFLE_NAMESPACE = "offline_content"
 # .. toggle_implementation: CourseWaffleFlag
 # .. toggle_default: False
 # .. toggle_description: Enables offline content: the CMS generates offline archives of a course's blocks when
-#   the course is published, the LMS serves them to the mobile applications, and in the design (ADR-003) announces
-#   them. A course waffle flag: the flag is the site-wide switch, and an organisation or a course override turns it
-#   on or off for the courses of one organisation or for one course. Generation also needs the course's "Mobile Course
-#   Available" setting, so a course that is not available on mobile gets no archives. With the flag off nothing is
-#   generated, announced or served. Archives that already exist stay in the storage until they are pruned.
+#   the course is published, and the LMS announces and serves them to the mobile applications. A course waffle flag:
+#   the flag is the site-wide switch, and an organisation or a course override turns it on or off for the courses
+#   of one organisation or for one course. Generation also needs the course's "Mobile Course Available" setting, so
+#   a course that is not available on mobile gets no archives. With the flag off nothing is generated, announced or
+#   served. Archives that already exist stay in the storage until they are pruned.
 #   Generation runs in a Celery task, without a request, so only the flag's Everyone setting and the course and
 #   organisation overrides turn it on there - its Staff, Superusers, Testing and percentage settings never do.
 # .. toggle_use_cases: opt_in
