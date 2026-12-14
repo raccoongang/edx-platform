@@ -15,11 +15,14 @@ from lxml import etree
 from path import Path as path
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
+from xblock.exceptions import ViewDeclined
 from xblock.fields import Boolean, List, Scope, String
 from xblock_html import HtmlBlock as _ExtractedHtmlBlock
 from xblock_html import HtmlBlockMixin as _ExtractedHtmlBlockMixin
 
 from common.djangoapps.xblock_django.constants import ATTR_KEY_DEPRECATED_ANONYMOUS_USER_ID
+from openedx.core.djangolib.markup import HTML
+from openedx.core.lib.xblock_utils import get_visible_course_update_items
 from xmodule.contentstore.content import StaticContent
 from xmodule.editing_block import EditingMixin
 from xmodule.edxnotes_utils import edxnotes
@@ -508,6 +511,36 @@ class CourseInfoBlock(CourseInfoFields, HtmlBlockMixin):  # pylint: disable=abst
                 f"{self.TEMPLATE_DIR}/course_updates.html",
                 context,
             )
+
+    def content_view(self, _context=None):
+        """
+        Return the handouts, or the updates with their dates as the online list shows them, the same for every
+        learner: the view that offline content renders for the mobile applications.
+
+        Raises:
+            ViewDeclined: when there is nothing to show, when the handouts substitute the learner's id or email, and
+                for any other course info block.
+        """
+        usage_id = self.scope_ids.usage_id
+
+        if usage_id.block_id == "handouts":
+            if self.data.strip() in ("", "<ol></ol>"):
+                raise ViewDeclined("The course has no handouts.")
+            if "%%USER_ID%%" in self.data or "%%USER_EMAIL%%" in self.data:
+                raise ViewDeclined("The handouts substitute the learner's id or email.")
+            return Fragment(self.data.replace("%%COURSE_ID%%", str(usage_id.context_key)))
+
+        if usage_id.block_id == "updates":
+            if not (updates := get_visible_course_update_items(self)):
+                raise ViewDeclined("The course has no visible updates.")
+            return Fragment(HTML("").join(
+                HTML("<article><h2>{date}</h2>{content}</article>").format(
+                    date=update["date"], content=HTML(update["content"]),
+                )
+                for update in updates
+            ))
+
+        raise ViewDeclined("Only the course's handouts and updates are shown offline.")
 
     @classmethod
     def order_updates(self, updates):  # pylint: disable=bad-classmethod-argument

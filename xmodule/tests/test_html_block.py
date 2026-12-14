@@ -4,10 +4,12 @@ import unittest
 from unittest.mock import Mock
 
 import ddt
+import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.test import TestCase
 from django.test.utils import override_settings
 from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
+from xblock.exceptions import ViewDeclined
 from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
 
@@ -341,6 +343,68 @@ class CourseInfoBlockTestCase(unittest.TestCase):
             template_name,
             expected_context
         )
+
+
+
+class CourseInfoBlockContentViewTestCase(unittest.TestCase):
+    """
+    The content_view of the course's handouts and updates, the same for every learner.
+    """
+
+    def render(self, block_id, **fields):
+        """
+        Render content_view of the course info block ``block_id`` with ``fields`` and return its HTML.
+        """
+        usage_key = BlockUsageLocator(CourseLocator("org", "course", "run"), "course_info", block_id)
+        scope_ids = ScopeIds(None, "course_info", usage_key, usage_key)
+        return CourseInfoBlock(get_test_system(), DictFieldData(fields), scope_ids).content_view().content
+
+    def test_the_handouts_are_shown_with_the_course_id(self):
+        html = self.render("handouts", data='<a href="/static/handout.pdf">%%COURSE_ID%%</a>')
+
+        assert html == '<a href="/static/handout.pdf">course-v1:org+course+run</a>'
+
+    def test_handouts_with_nothing_to_show_decline(self):
+        for data in ("", " <ol></ol>\n"):
+            with self.subTest(data), pytest.raises(ViewDeclined):
+                self.render("handouts", data=data)
+
+    def test_handouts_with_a_learner_substitution_decline(self):
+        for data in ("Hi %%USER_ID%%", "Mail %%USER_EMAIL%%"):
+            with self.subTest(data), pytest.raises(ViewDeclined):
+                self.render("handouts", data=data)
+
+    def test_the_updates_are_those_not_deleted_in_the_order_of_the_online_list(self):
+        items = [  # in the order Studio added them: the online list shows the last added first, whatever the dates
+            {"id": 1, "date": "June 1, 2025", "content": "<p>first</p>"},  # saved before updates had a status
+            {"id": 2, "date": "July 1, 2025", "content": "<p>gone</p>", "status": CourseInfoBlock.STATUS_DELETED},
+            {"id": 3, "date": "Jan & <1>", "content": "<p>third</p>", "status": CourseInfoBlock.STATUS_VISIBLE},
+            {"id": 4, "date": "January 1, 2025", "content": "<p>fourth</p>", "status": CourseInfoBlock.STATUS_VISIBLE},
+        ]
+
+        assert self.render("updates", items=items) == (
+            "<article><h2>January 1, 2025</h2><p>fourth</p></article>"
+            "<article><h2>Jan &amp; &lt;1&gt;</h2><p>third</p></article>"
+            "<article><h2>June 1, 2025</h2><p>first</p></article>"
+        )
+
+    def test_updates_in_the_old_format_are_shown_in_the_order_of_the_online_list(self):
+        data = "<ol><li><h2>January 1, 2025</h2><p>newest</p></li><li><h2>June 1, 2025</h2><p>oldest</p></li></ol>"
+
+        assert self.render("updates", items=[], data=data) == (
+            "<article><h2>January 1, 2025</h2><p>newest</p></article>"
+            "<article><h2>June 1, 2025</h2><p>oldest</p></article>"
+        )
+
+    def test_updates_without_a_visible_one_decline(self):
+        deleted = {"id": 1, "date": "January 1, 2025", "content": "x", "status": CourseInfoBlock.STATUS_DELETED}
+
+        with pytest.raises(ViewDeclined):
+            self.render("updates", items=[deleted])
+
+    def test_any_other_course_info_block_declines(self):
+        with pytest.raises(ViewDeclined):
+            self.render("guest_handouts", data="<p>Welcome</p>")
 
 
 @override_settings(USE_EXTRACTED_HTML_BLOCK=True)

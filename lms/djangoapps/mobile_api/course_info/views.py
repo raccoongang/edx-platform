@@ -32,7 +32,7 @@ from lms.djangoapps.mobile_api.utils import API_V4
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangoapps.video_pipeline.config.waffle import DEPRECATE_YOUTUBE
 from openedx.core.lib.api.view_utils import view_auth_classes
-from openedx.core.lib.xblock_utils import get_course_update_items
+from openedx.core.lib.xblock_utils import get_visible_course_update_items
 from openedx.features.course_experience import ENABLE_COURSE_GOALS
 from openedx.features.offline_content import api as offline_content_api
 
@@ -71,12 +71,7 @@ class CourseUpdatesList(generics.ListAPIView):
     @mobile_course_access()
     def list(self, request, course, *args, **kwargs):  # pylint: disable=arguments-differ
         course_updates_block = get_course_info_section_block(request, request.user, course, 'updates')
-        update_items = get_course_update_items(course_updates_block)
-
-        updates_to_show = [
-            update for update in update_items
-            if update.get("status") != "deleted"
-        ]
+        updates_to_show = get_visible_course_update_items(course_updates_block)
 
         for item in updates_to_show:
             item['content'] = apply_wrappers_to_content(item['content'], course_updates_block, request)

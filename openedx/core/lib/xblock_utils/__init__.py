@@ -414,6 +414,13 @@ def get_course_update_items(course_updates, provided_index=0):
     return course_update_items
 
 
+def get_visible_course_update_items(course_updates):
+    """
+    Returns the course updates that learners see, newest first: those of `get_course_update_items` not deleted.
+    """
+    return [update for update in get_course_update_items(course_updates) if update.get("status") != "deleted"]
+
+
 def xblock_local_resource_url(block, uri):
     """
     Returns the URL for an XBlock's local resource.
