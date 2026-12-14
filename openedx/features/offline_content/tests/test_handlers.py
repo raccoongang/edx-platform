@@ -3,6 +3,7 @@ Tests of the publish receiver, reached through the signal, and of the generation
 
 This module does not import the receiver: ``apps.py`` connects it, and an import here would connect it too.
 """
+import json
 from unittest import mock
 
 import pytest
@@ -17,6 +18,7 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
 from .. import api
+from ..models import OfflineArchive
 from ..tasks import generate_for_block, generate_for_course
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase, canonical
@@ -148,6 +150,71 @@ class PublishReceiverTest(ModuleStoreTestCase):
             SignalHandler.course_published.send_robust(sender=None, course_key=LibraryLocator("TestOrg", "lib"))
 
         self.apply_async.assert_not_called()
+
+
+@skip_unless_cms
+@override_settings(SERVICE_VARIANT="cms")
+@override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+class StudioSaveTest(OfflineContentTestCase):
+    """
+    A save in Studio of the course's updates or handouts, ``course_info`` blocks that a save publishes, leads to a new
+    archive.
+
+    Studio's modules are imported in the tests: this module is collected in the LMS too.
+    """
+    ENABLED_SIGNALS = ["course_published"]
+
+    def built(self, usage_key):
+        """
+        Record an archive of ``usage_key`` built from its current publish, as its generation would.
+        """
+        leaves = api._published_course(self.course_key).leaves  # pylint: disable=protected-access
+        built = next(leaf for leaf in leaves if leaf.usage_key == usage_key)
+        OfflineArchive.objects.filter(usage_key=usage_key).update(
+            status=OfflineArchive.Status.GENERATED, built_on=built.published_on,
+            built_with_inherited_settings=built.settings_hash,
+        )
+
+    def assert_renders_again_after(self, save):
+        """
+        Assert that ``save``, a save in Studio, enqueues the course's generation, whose pass renders one block again.
+        """
+        with mock.patch.object(generate_for_course, "apply_async") as enqueue, \
+                self.captureOnCommitCallbacks(execute=True):
+            save()
+
+        assert enqueue.call_args.args == ([str(self.course_key)],)
+        assert api.generate_course(self.course_key).to_render == 1
+
+    def test_a_saved_update_enqueues_the_pass_that_renders_the_updates_again(self):
+        from cms.djangoapps.contentstore.course_info_model import update_course_updates
+
+        updates = self.course_key.make_usage_key("course_info", "updates")
+        update = {"date": "January 1, 2026", "content": "<p>Welcome</p>"}
+        update_course_updates(updates, update, user=self.user)
+        api.generate_course(self.course_key)
+        self.built(updates)
+
+        self.assert_renders_again_after(
+            lambda: update_course_updates(updates, {**update, "content": "<p>Welcome back</p>"}, user=self.user)
+        )
+
+    def test_saved_handouts_enqueue_the_pass_that_renders_the_handouts_again(self):
+        from cms.djangoapps.contentstore.utils import reverse_usage_url
+
+        handouts = self.add_course_info("handouts", data="<p>Read this</p>")
+        api.generate_course(self.course_key)
+        self.built(handouts)
+        self.client.login(username=self.user.username, password=self.user_password)
+
+        def save():  # as Studio's editor saves them, through the XBlock handler
+            response = self.client.post(
+                reverse_usage_url("xblock_handler", handouts), data=json.dumps({"data": "<p>Read this too</p>"}),
+                content_type="application/json", HTTP_ACCEPT="application/json",
+            )
+            assert response.status_code == 200
+
+        self.assert_renders_again_after(save)
 
 
 @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)

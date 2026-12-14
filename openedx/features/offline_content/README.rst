@@ -46,6 +46,13 @@ downloads page (``/api/mobile/v1/download_courses/<username>``) lists the user's
 ``api.py``, the version before the archives, so that an archive that changes meanwhile comes with the older version
 and the application looks again.
 
+The course's handouts and updates have archives like its leaf blocks but are outside the course tree: a user may open
+them with an active enrollment or as staff and with mobile access to the course. The blocks response announces them
+next to ``course_handouts`` and ``course_updates``, the URLs of their online form, as
+``course_handouts_offline_download`` and ``course_updates_offline_download``, each with the three fields of
+``offline_download`` and absent while there is no archive the user may open. The archive of the updates is one page of
+the visible updates, newest first.
+
 A deployment keeps the archives private with a private bucket in ``STORAGES["offline_content"]`` whose URLs are signed
 for a few minutes (S3's query-string authentication with a short ``querystring_expire``, as the platform's report
 storage is configured): the LMS redirects a download there. With a file system storage the LMS streams the file. The

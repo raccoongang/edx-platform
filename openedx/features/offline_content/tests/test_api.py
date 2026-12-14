@@ -422,6 +422,17 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert (result.supported, result.unsupported) == (0, 3)
         assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
 
+    def test_the_handouts_and_updates_have_rows_to_render_and_come_before_the_leaves(self):
+        handouts, updates = self.add_course_info("handouts"), self.add_course_info("updates")
+        self.add_course_info("guest_updates")
+
+        result = api.generate_course(self.course_key)
+
+        leaves = api._published_course(self.course_key).leaves  # pylint: disable=protected-access
+        assert [leaf.usage_key for leaf in leaves] == [handouts, updates, *(canonical(leaf) for leaf in self.leaves)]
+        assert (result.supported, result.to_render) == (2, 2)
+        assert {self.rows()[key].status for key in (handouts, updates)} == {OfflineArchive.Status.PENDING}
+
     def test_the_leaves_are_the_blocks_whose_type_cannot_have_children_in_course_order(self):
         BlockFactory.create(parent=self.vertical, category="split_test")  # a container without children
         last = BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
@@ -702,6 +713,14 @@ class PruneCourseTest(OfflineContentTestCase):
 
         assert result == PassResult(self.course_key, Outcome.DONE, removed=1)
         assert set(self.rows()) == {canonical(self.first), canonical(self.second)}
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+    def test_enabled_course_keeps_its_handouts_and_updates(self):
+        kept = {self.add_course_info("handouts"), self.add_course_info("updates")}
+        api.generate_course(self.course_key)
+
+        assert api.prune_course(self.course_key).removed == 0
+        assert kept <= set(self.rows())
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")

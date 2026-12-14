@@ -73,8 +73,8 @@ class PassResult:
     """
     What a generation pass or a prune did over a course.
 
-    Only a generation pass that is done counts the published leaf blocks (``supported``, ``unsupported``,
-    ``to_render``).
+    Only a generation pass that is done counts the published leaf blocks, the course's handouts and updates among them
+    (``supported``, ``unsupported``, ``to_render``).
 
     Attributes:
         course_key: the course.

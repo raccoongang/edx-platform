@@ -53,7 +53,8 @@ _QUEUE_WAIT = 60 * 60
 
 class _Leaf(NamedTuple):
     """
-    What a pass needs to know about one leaf block of the published branch.
+    What a pass needs to know about one block of the published branch that has a row: a leaf, or the course's handouts
+    or updates.
 
     Attributes:
         usage_key: the block's key, without branch and version.
@@ -73,7 +74,7 @@ class _Course(NamedTuple):
 
     Attributes:
         mobile_available: whether it is available on mobile.
-        leaves: its leaf blocks.
+        leaves: its handouts and updates, then its leaf blocks (:func:`_iter_leaf_blocks`).
         version: the version of its published branch that was read.
     """
     mobile_available: bool
@@ -87,7 +88,7 @@ class _CourseKeys(NamedTuple):
 
     Attributes:
         mobile_available: whether it is available on mobile.
-        keys: the keys of its leaf blocks, without branch and version.
+        keys: the keys of its handouts and updates and of its leaf blocks, without branch and version.
         version: the version of its published branch that was read.
     """
     mobile_available: bool
@@ -464,7 +465,7 @@ def _published_keys(course_key: CourseKey) -> _CourseKeys | None:
 
 def _published_course(course_key: CourseKey) -> _Course | None:
     """
-    Return the published course ``course_key`` with its leaf blocks in course order.
+    Return the published course ``course_key`` with its handouts and updates, then its leaf blocks in course order.
 
     Returns:
         The course, or None when it has no published branch. A course that is not available on mobile comes without
@@ -660,12 +661,19 @@ def _published_version(course_key: CourseKey) -> str:
 
 def _iter_leaf_blocks(course: XBlock) -> Iterator[XBlock]:
     """
-    Yield the blocks of the course tree whose type cannot have children, in course order.
+    Yield the course's handouts and updates that exist, ``course_info`` blocks outside the course tree, then the
+    blocks of the course tree whose type cannot have children, in course order.
 
     A block that is the child of two units is yielded once, at its first place: inside a bulk operation the store
     gives one object per block.
     """
-    return traverse_pre_order(course, get_children, filter_func=lambda block: not block.has_children)
+    store = modulestore()
+
+    for key in _blocks.course_info_keys(course.id):
+        if store.has_item(key):
+            yield store.get_item(key)
+
+    yield from traverse_pre_order(course, get_children, filter_func=lambda block: not block.has_children)
 
 
 def _remove_course_not_found(course_key: CourseKey) -> PassResult:

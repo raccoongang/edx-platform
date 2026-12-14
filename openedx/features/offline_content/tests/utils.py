@@ -73,6 +73,13 @@ class OfflineContentTestCase(ModuleStoreTestCase):
         """
         return {row.usage_key: row for row in OfflineArchive.objects.filter(course__course_key=self.course_key)}
 
+    def add_course_info(self, name, **fields):
+        """
+        Add the ``course_info`` block ``name`` with ``fields``, outside the course tree, published at once as Studio
+        publishes it; return its key.
+        """
+        return canonical(self.store.create_item(self.user.id, self.course_key, "course_info", name, fields=fields))
+
     def remove_and_publish(self, block):
         """
         Delete ``block`` and publish its parent unit, as Studio does.

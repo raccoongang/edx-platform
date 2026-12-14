@@ -2,7 +2,8 @@
 The rules about one block of the published course.
 
 Whether its type has ``content_view``, why not every learner may see it, the hash of the settings its archive is
-built with, the latest publish its archive is built from, and its key as the manifest stores it.
+built with, the latest publish its archive is built from, and its key as the manifest stores it; and the keys of the
+course's handouts and updates.
 """
 import hashlib
 import json
@@ -93,6 +94,13 @@ def canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
     Return the course or usage ``key`` without branch and version, the form the manifest stores and compares.
     """
     return key.for_branch(None).version_agnostic()
+
+
+def course_info_keys(course_key: CourseKey) -> list[UsageKey]:
+    """
+    Return the keys of the handouts and the updates of ``course_key``, ``course_info`` blocks outside the course tree.
+    """
+    return [course_key.make_usage_key("course_info", name) for name in ("handouts", "updates")]
 
 
 def _ancestors(block: XBlock) -> Iterator[XBlock]:

@@ -495,6 +495,37 @@ class TestBlocksInfoOfflineContent(MobileAPITestCase, MilestonesTestCaseMixin):
             'file_size': 4321,
         }
 
+    def test_the_handouts_and_updates_archives_are_announced_next_to_their_urls(self):
+        archives = {
+            field: add_archive(self.course.id.make_usage_key('course_info', name), size=size)
+            for field, name, size in (
+                ('course_handouts_offline_download', 'handouts', 10),
+                ('course_updates_offline_download', 'updates', 20),
+            )
+        }
+
+        data = self.blocks_response().data
+
+        assert {field: data.get(field) for field in archives} == {
+            field: {
+                'file_url': f'http://testserver/api/offline_content/v1/archives/{archive.usage_key}',
+                'last_modified': archive.generated_at,
+                'file_size': archive.size,
+            }
+            for field, archive in archives.items()
+        }
+
+    def test_no_handouts_or_updates_offline_download_in_a_course_not_available_on_mobile(self):
+        for name in ('handouts', 'updates'):
+            add_archive(self.course.id.make_usage_key('course_info', name))
+        self.course.mobile_available = False
+        self.update_course(self.course, self.user.id)
+        CourseOverview.load_from_module_store(self.course.id)
+
+        data = self.blocks_response().data
+
+        assert {'course_handouts_offline_download', 'course_updates_offline_download'}.isdisjoint(data)
+
     def test_the_version_is_read_before_the_blocks(self):
         calls = Mock()
         with patch.object(offline_content_api, 'get_course_version', wraps=offline_content_api.get_course_version) \

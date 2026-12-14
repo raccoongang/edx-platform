@@ -2,10 +2,10 @@
 The offline content manifest, private to the application: other code reads it through ``api.py``.
 
 One :class:`OfflineCourse` row per course holds the version of the course's offline content, one
-:class:`OfflineArchive` row per leaf block of a published course says whether the block has an offline archive,
-where it is located and what it contains, and one :class:`OfflineSharedArchive` row per shared archive says that it is
-in the storage. The mobile API reads these rows and compares the saved content against them. Every key column
-compares with case, as the modulestore does: keys that differ only in case are different keys.
+:class:`OfflineArchive` row per leaf block of a published course and per its handouts and updates says whether the
+block has an offline archive, where it is located and what it contains, and one :class:`OfflineSharedArchive` row per
+shared archive says that it is in the storage. The mobile API reads these rows and compares the saved content against
+them. Every key column compares with case, as the modulestore does: keys that differ only in case are different keys.
 
 The models hold no logic: every read and write of them is in ``manifest.py``.
 """

@@ -138,6 +138,30 @@ class DownloadTest(MilestonesTestCaseMixin, ModuleStoreTestCase):
 
         self.assert_refused(self.download(self.html))
 
+    def add_handouts(self):
+        """
+        Record and store an archive of the course's handouts, which are outside the course blocks; return their key.
+        """
+        handouts = self.course.id.make_usage_key("course_info", "handouts")
+        get_archive_storage().save(add_archive(handouts).path, ContentFile(ZIP))
+        return handouts
+
+    def test_the_handouts_are_served_on_the_course_level_conditions_alone(self):
+        handouts = self.add_handouts()
+
+        assert self.download(handouts).status_code == 200
+        self.client.login(username=UserFactory.create().username, password=self.TEST_PASSWORD)
+        self.assert_refused(self.download(handouts))
+
+    @override_settings(DISABLE_START_DATES=False)
+    def test_refused_for_the_handouts_of_a_course_that_has_not_started(self):
+        handouts = self.add_handouts()
+        self.course.start = timezone.now() + timedelta(days=1)
+        self.update_course(self.course, self.user.id)
+        CourseOverview.load_from_module_store(self.course.id)
+
+        self.assert_refused(self.download(handouts))
+
     def test_refused_to_a_user_not_enrolled(self):
         self.client.login(username=UserFactory.create().username, password=self.TEST_PASSWORD)
 

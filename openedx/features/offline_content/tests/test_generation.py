@@ -154,6 +154,26 @@ class GenerateBlockTest(OfflineContentTestCase):
         assert self.version() not in (None, version)
         assert api.generate_course(self.course_key).to_render == 0
 
+    def test_the_handouts_and_updates_get_archives_with_the_files_they_link_to(self):
+        for name, mimetype in (("handout.pdf", "application/pdf"), ("update.png", "image/png")):
+            location = StaticContent.compute_location(self.course_key, name)
+            contentstore().save(StaticContent(location, name, mimetype, name.encode()))
+        handouts = self.add_course_info("handouts", data='<a href="/static/handout.pdf">%%COURSE_ID%%</a>')
+        updates = self.add_course_info("updates", items=[
+            {"id": 1, "date": "January 1, 2026", "content": '<img src="/static/update.png">', "status": "visible"},
+        ])
+        api.generate_course(self.course_key)  # their rows
+
+        for key in (handouts, updates):
+            self.commit(api.generate_block, key)
+
+        rows = [OfflineArchive.objects.get(usage_key=key) for key in (handouts, updates)]
+        assert [(row.status, row.skipped_assets) for row in rows] == [(GENERATED, [])] * 2
+        handouts_files, updates_files = (self.members(row.path) for row in rows)
+        assert f">{self.course_key}</a>".encode() in handouts_files[INDEX]
+        assert b"handout.pdf" in handouts_files.values()
+        assert b"update.png" in updates_files.values()
+
     def test_the_size_caps_of_course_files_are_the_settings(self):
         contentstore().save(StaticContent(
             StaticContent.compute_location(self.course_key, "big.png"), "big.png", "image/png", b"x" * 200,

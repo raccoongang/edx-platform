@@ -263,6 +263,10 @@ class BlocksInfoInCourseView(BlocksInCourseView):
             load the platform's scripts from, each with id (str, the pages load it from ../shared/<id>/),
             file_url (str) and file_size (int, bytes); empty when offline_content_version is null. The course's
             entry in /api/mobile/v1/download_courses/<user_name> lists the same.
+        course_handouts_offline_download, course_updates_offline_download: (dict) v4 only. The offline archives
+            of what course_handouts and course_updates serve online (the visible updates in one page, newest
+            first), with the fields of offline_download below; each absent while there is no archive that the
+            requested user may open now.
 
         In v4, a block in "blocks" also has, when it has an offline archive that the requested user may open now
         (see openedx/features/offline_content):
@@ -412,7 +416,9 @@ class BlocksInfoInCourseView(BlocksInCourseView):
                     )
 
                     if requested_user:
-                        self._add_offline_downloads(request, requested_user, course_key, response.data['blocks'])
+                        self._add_offline_downloads(
+                            request, requested_user, course_key, response.data['blocks'], course_data,
+                        )
 
             course_data.update(CourseInfoOverviewSerializer(course_overview, context=course_info_context).data)
 
@@ -470,13 +476,22 @@ class BlocksInfoInCourseView(BlocksInCourseView):
         return offline_content_api.get_course_version(course_key)
 
     @staticmethod
-    def _add_offline_downloads(request, user, course_key: CourseKey, blocks: dict[str, dict]) -> None:
+    def _add_offline_downloads(
+        request, user, course_key: CourseKey, blocks: dict[str, dict], course_data: dict,
+    ) -> None:
         """
-        Add ``offline_download`` to the blocks of the response that have an offline archive ``user`` may open now.
+        Add ``offline_download`` to the blocks of the response that have an offline archive ``user`` may open now, and
+        ``course_handouts_offline_download`` and ``course_updates_offline_download`` to ``course_data`` when the
+        course's handouts and updates, which are not among the blocks, have one.
         """
         for usage_key, archive in offline_content_api.get_archives_user_may_open(user, course_key).items():
-            if (block := blocks.get(str(usage_key))) is not None:
-                block['offline_download'] = {
+            if usage_key.block_type == 'course_info':
+                target, field = course_data, f'course_{usage_key.block_id}_offline_download'
+            else:
+                target, field = blocks.get(str(usage_key)), 'offline_download'
+
+            if target is not None:
+                target[field] = {
                     'file_url': offline_content_api.archive_url(usage_key, request),
                     'last_modified': archive.last_modified,
                     'file_size': archive.size,

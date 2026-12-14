@@ -14,15 +14,17 @@ from openedx.core.djangoapps.content.block_structure.transformers import BlockSt
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from xmodule.modulestore.django import modulestore
 
+from .blocks import course_info_keys
+
 
 def blocks_user_may_open(user: User, course_key: CourseKey) -> set[UsageKey]:
     """
     Return the blocks of ``course_key`` that ``user`` may open now.
 
     None unless the user has an active enrollment in the course or is its staff, and may load the course on mobile.
-    Then the blocks of the user's course blocks, transformed as the course blocks API transforms them for a user with
-    gated subsections and special exams left out, that carry no authorization denial. A course without an overview has
-    none.
+    Then the course's handouts and updates, which are outside the course tree, and the blocks of the user's course
+    blocks, transformed as the course blocks API transforms them for a user with gated subsections and special exams
+    left out, that carry no authorization denial. A course without an overview has none.
     """
     try:
         overview = CourseOverview.get_from_id(course_key)
@@ -37,4 +39,6 @@ def blocks_user_may_open(user: User, course_key: CourseKey) -> set[UsageKey]:
     transformers = BlockStructureTransformers(get_user_access_transformers(user))
     blocks = get_course_blocks(user, modulestore().make_course_usage_key(course_key), transformers)
 
-    return {key for key in blocks if not blocks.get_xblock_field(key, "authorization_denial_reason")}
+    may_open = {key for key in blocks if not blocks.get_xblock_field(key, "authorization_denial_reason")}
+
+    return may_open.union(course_info_keys(course_key))
