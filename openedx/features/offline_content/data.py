@@ -38,6 +38,24 @@ class CourseDownloads:
 
 
 @frozen
+class CourseCoverage:
+    """
+    The offline coverage of a course, from the manifest: what of the course is offline, what is not and why.
+
+    Attributes:
+        rows: the course's rows counted by status, every status in the order pending, generated, unsupported, failed.
+        size: the size in bytes of the course's generated archives.
+        reasons: the unsupported and failed rows counted by status, block type and detail, sorted by them; the detail
+            of an unsupported row is empty when its block type has no ``content_view``.
+        skipped: the generated archives that left references out, counted by reason, sorted by reason.
+    """
+    rows: dict[str, int]
+    size: int
+    reasons: dict[tuple[str, str, str], int]
+    skipped: dict[str, int]
+
+
+@frozen
 class GeneratedArchive:
     """
     The offline archive of one block.

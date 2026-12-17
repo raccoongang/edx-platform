@@ -3,6 +3,7 @@ Tests of the ``generate_offline_content`` management command.
 """
 from io import StringIO
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 from django.core.management import CommandError, call_command
@@ -19,8 +20,21 @@ from ..data import Outcome, PassResult
 from ..models import OfflineArchive, OfflineCourse
 from ..tasks import generate_for_block
 from ..toggles import ENABLE_OFFLINE_CONTENT
+from . import add_archive
 from .test_api import OfflineCapableBlock
 from .utils import OfflineContentTestCase
+
+REPORTED = CourseKey.from_string("course-v1:Org+Reported+Run")
+
+
+def add_row(block_type, status, size=1000, detail="", skipped=(), course_key=REPORTED):
+    """
+    Record a row of ``status`` for a new block of ``block_type`` in ``course_key``, with ``detail`` and a reference
+    left out of its archive for each reason of ``skipped``.
+    """
+    row = add_archive(course_key.make_usage_key(block_type, uuid4().hex), size=size, status=status)
+    references = [{"url": f"/static/{number}.png", "reason": reason} for number, reason in enumerate(skipped)]
+    OfflineArchive.objects.filter(pk=row.pk).update(detail=detail, skipped_assets=references)
 
 
 @override_settings(SERVICE_VARIANT="cms")
@@ -174,3 +188,53 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
     def test_start_after_goes_with_all(self):
         with pytest.raises(CommandError, match="--start-after goes with --all"):
             self.run_command("--course", str(self.course_key), "--start-after", str(self.course_key))
+
+    def test_report_prints_the_coverage_of_each_course_in_one_query_and_changes_nothing(self):
+        add_row("html", "pending")
+        add_row("html", "generated", size=1000, skipped=("too-large",))  # inserted before the reason it sorts after
+        add_row("html", "generated", size=2500, skipped=("external", "external"))  # one archive, counted once
+        add_row("video", "unsupported")
+        add_row("video", "unsupported")
+        add_row("problem", "unsupported", detail='Randomization other than\n    "Never".')
+        add_row("html", "failed", detail="OSError: the storage is unavailable")
+        add_row("html", "failed", detail="OSError: The storage is unavailable")  # differs only in case
+        unknown = "course-v1:Org+Unknown+Run"
+
+        with self.assertNumQueries(2):  # one read per course: no row written, no course read from the modulestore
+            output = self.run_command("--course", str(REPORTED), "--course", unknown, "--report")
+
+        assert output == (
+            f"{REPORTED}: 1 pending, 2 generated, 3 unsupported, 2 failed; 3,500 bytes of archives\n"
+            "  1 failed html: OSError: The storage is unavailable\n"
+            "  1 failed html: OSError: the storage is unavailable\n"
+            '  1 unsupported problem: Randomization other than "Never".\n'
+            "  2 unsupported video: no content_view\n"
+            "  1 generated left out external references\n"
+            "  1 generated left out too-large references\n"
+            f"{unknown}: no offline content\n"
+        )
+
+    def test_report_of_all_takes_the_courses_with_rows_after_start_after_and_ends_with_their_totals(self):
+        first, second, third, fourth = (CourseKey.from_string(f"course-v1:Org+C{number}+Run") for number in range(4))
+        add_row("html", "generated", course_key=first)
+        add_row("html", "generated", size=500, course_key=second)
+        add_row("video", "unsupported", course_key=second)
+        manifest.ensure_course(third)  # a course row without rows, as a prune leaves it
+        add_row("html", "generated", size=1000, course_key=fourth)
+        add_row("html", "failed", detail="ValueError: no content", course_key=fourth)
+
+        with mock.patch.object(manifest, "BATCH_SIZE", 1):  # the fixture's course is in the modulestore only
+            output = self.run_command("--all", "--report", "--start-after", str(first))
+
+        assert output == (
+            f"{second}: 0 pending, 1 generated, 1 unsupported, 0 failed; 500 bytes of archives\n"
+            "  1 unsupported video: no content_view\n"
+            f"{fourth}: 0 pending, 1 generated, 0 unsupported, 1 failed; 1,000 bytes of archives\n"
+            "  1 failed html: ValueError: no content\n"
+            "total of 2 course(s): 0 pending, 2 generated, 1 unsupported, 1 failed; 1,500 bytes of archives\n"
+        )
+
+    def test_report_excludes_prune_and_rebuild(self):
+        for other in ("--prune", "--rebuild"):
+            with pytest.raises(CommandError, match="not allowed with argument --report"):
+                self.run_command("--all", "--report", other)

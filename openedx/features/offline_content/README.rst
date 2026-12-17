@@ -61,14 +61,19 @@ default storage serves its files as the platform's other media are served.
 Running the command
 -------------------
 
-``generate_offline_content`` generates the offline content of courses outside of a publish, or prunes what must no
-longer exist. It runs in the CMS::
+``generate_offline_content`` generates the offline content of courses outside of a publish, prunes what must no
+longer exist, or reports what of a course is offline. It runs in the CMS::
 
     python manage.py cms generate_offline_content --all
     python manage.py cms generate_offline_content --all --prune
+    python manage.py cms generate_offline_content --course course-v1:Org+Course+Run --report
 
 After an upgrade of the platform or of a block package, which changes archives without a publish, run it with
 ``--all --rebuild`` to render every block again.
+``--report`` reads the manifest and changes nothing. For each course it prints the rows by status and the bytes of the
+generated archives, the unsupported and failed rows counted by block type and reason, and how many generated archives
+left references out (an image on another host, a course file over the size caps), by reason. With ``--all`` it takes
+the courses that have rows in the manifest and ends with their totals.
 Its docstring, in ``management/commands/generate_offline_content.py``, describes the options and the output.
 
 .. _ADR-003: docs/003-offline-content-generation-architecture.rst

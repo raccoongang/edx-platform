@@ -31,7 +31,7 @@ from xmodule.modulestore.django import modulestore
 from . import blocks as _blocks
 from . import manifest as _manifest
 from .assets import AssetCollector as _AssetCollector
-from .data import CourseDownloads, GeneratedArchive, Outcome, PassResult, SharedArchive
+from .data import CourseCoverage, CourseDownloads, GeneratedArchive, Outcome, PassResult, SharedArchive
 from .models import OfflineArchive as _OfflineArchive
 from .packaging import Archive as _Archive
 from .packaging import build_archive as _build_archive
@@ -176,6 +176,14 @@ def get_course_downloads(course_keys: Iterable[CourseKey]) -> dict[CourseKey, Co
     sizes = _manifest.course_sizes(versions)  # read after the versions
 
     return {key: evolve(sizes.get(key, CourseDownloads()), version=versions.get(key)) for key in course_keys}
+
+
+def get_course_coverage(course_key: CourseKey) -> CourseCoverage:
+    """
+    Return the offline coverage of ``course_key`` from the manifest alone, whether offline content is enabled for the
+    course or not: what of it is offline, what is not and why.
+    """
+    return _manifest.course_coverage(course_key)
 
 
 def shared_archive_url(shared_archive_id: str, request: HttpRequest) -> str:

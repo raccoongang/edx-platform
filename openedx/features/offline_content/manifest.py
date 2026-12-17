@@ -6,7 +6,7 @@ first, before any archive row: writers of one course run one at a time, never wa
 orders, and what a writer reads after taking the lock is what it writes against. A block task renders before it
 takes the lock and reads its row again under it.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable
 from datetime import datetime
 from itertools import batched
@@ -17,7 +17,7 @@ from django.db.models import QuerySet, Sum
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey, UsageKey
 
-from .data import CourseDownloads, GeneratedArchive, SharedArchive
+from .data import CourseCoverage, CourseDownloads, GeneratedArchive, SharedArchive
 from .models import OfflineArchive, OfflineCourse, OfflineSharedArchive
 
 # Rows per statement of the row operations, and course keys per page when courses are listed
@@ -150,6 +150,30 @@ def course_sizes(course_keys: Iterable[CourseKey]) -> dict[CourseKey, CourseDown
         shared[course_key].append(SharedArchive(content_hash, shared_size))
 
     return {key: CourseDownloads(total_size=size, shared_archives=tuple(shared[key])) for key, size in sizes.items()}
+
+
+def course_coverage(course_key: CourseKey) -> CourseCoverage:
+    """
+    Return the offline coverage of ``course_key`` from one read of its rows, counted here: the counts agree with each
+    other, and details compare as the exact strings they are, not by the database's collation.
+    """
+    rows = OfflineArchive.objects.filter(course__course_key=course_key).values_list(
+        "status", "block_type", "detail", "size", "skipped_assets"
+    )
+    counts, size, reasons, skipped = dict.fromkeys(OfflineArchive.Status.values, 0), 0, Counter(), Counter()
+
+    for status, block_type, detail, row_size, references in rows.iterator():
+        counts[status] += 1
+
+        if status == OfflineArchive.Status.GENERATED:
+            size += row_size
+            skipped.update({reference["reason"] for reference in references})  # once per archive and reason
+        elif status in (OfflineArchive.Status.UNSUPPORTED, OfflineArchive.Status.FAILED):
+            reasons[status, block_type, detail] += 1
+
+    return CourseCoverage(
+        rows=counts, size=size, reasons=dict(sorted(reasons.items())), skipped=dict(sorted(skipped.items()))
+    )
 
 
 def ensure_course(course_key: CourseKey) -> int:
