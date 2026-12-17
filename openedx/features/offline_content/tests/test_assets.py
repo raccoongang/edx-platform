@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+from django.conf import settings
 from django.test import override_settings
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
@@ -44,6 +45,13 @@ def skipped(url: str, reason: str) -> dict:
     The record of a reference left out.
     """
     return {"url": url, "reason": reason}
+
+
+def online(url: str) -> str:
+    """
+    The URL on the tests' LMS of the course file whose asset URL is ``url``, as the LMS page has it.
+    """
+    return settings.LMS_ROOT_URL + url.replace("+block@", "+block/")
 
 
 class PackageBlock(XBlock):
@@ -106,29 +114,41 @@ class AssetCollectorTest(ModuleStoreTestCase):
         assert self.collector.files == {found: PNG}
         assert self.collector.skipped == [skipped("/static/gone.png", NOT_FOUND)]
 
-    def test_course_files_are_collected_only_from_the_course_and_under_the_caps(self):
+    def test_course_files_are_collected_from_the_course_under_the_caps_and_the_rest_linked_to_on_the_lms(self):
         other = CourseFactory.create().id
         theirs, their_font = self.asset("theirs.png", PNG, other), self.asset("theirs.woff", b"f", other)
-        stylesheet = f"p {{ background: url({their_font}) }}".encode()
-        self.asset("course.css", stylesheet, content_type="text/css")
+        self.asset("course.css", f"p {{ background: url({their_font}) }}".encode(), content_type="text/css")
         self.asset("locked.png", b"locked", locked=True)
         code = self.asset("python_lib.zip", b"PK", content_type="application/zip")
-        self.asset("big.png", b"b" * (MAX_FILE + 1))
+        big = self.asset("big.png", b"b" * (MAX_FILE + 1))
         self.asset("first.png", b"1" * 150)
-        self.asset("second.png", b"2" * 150)
+        second = self.asset("second.png", b"2" * 150)
         self.asset("same.png", b"1" * 150)  # in the archive already, as first.png
+        none = f"/{StaticContent.compute_location(self.course_key, 'none.png')}"
         self.write(self.static, "offline/platform.js", b"p" * MAX_ARCHIVE)  # not a course file: not counted
         c4x = f"/c4x/{self.course_key.org}/{self.course_key.course}/asset/locked.png"  # a course without a run
 
         self.body('<script src="/static/offline/platform.js"></script>')
-        for path in ("course.css", "locked.png", "big.png", "first.png", "second.png", "same.png", "none.png"):
+        looked_up = [
             self.collector.lookup_asset_url(None, path)
-        self.body(f'<img src="/static{theirs}"/><img src="{c4x}"/><a href="{code}">code</a>')
+            for path in ("course.css", "locked.png", "big.png#t=1", "first.png", "second.png", "same.png", "none.png")
+        ]
+        body = self.body(  # the DOM pass meets what the render's lookup gave too
+            f'<img src="/static{theirs}"/><img src="{c4x}"/><a href="{code}">code</a><img src="{looked_up[2]}"/>'
+        )
 
+        stylesheet, first = f"p {{ background: url({online(their_font)}) }}".encode(), member(b"1" * 150, "png")
         assert set(self.collector.files) == {
-            member(b"p" * MAX_ARCHIVE, "js"), member(stylesheet, "css"), member(b"locked", "png"),
-            member(b"1" * 150, "png"),
+            member(b"p" * MAX_ARCHIVE, "js"), member(stylesheet, "css"), member(b"locked", "png"), first,
         }
+        assert looked_up == [
+            member(stylesheet, "css"), member(b"locked", "png"), f"{online(big)}#t=1", first, online(second), first,
+            online(none),
+        ]
+        assert body == (
+            f'<img src="{online(theirs)}"/><img src="{online(c4x)}"/><a href="{online(code)}">code</a>'
+            f'<img src="{online(big)}#t=1"/>'
+        )
         assert self.collector.skipped == [
             skipped(their_font, OTHER_COURSE),
             skipped("/static/big.png", TOO_LARGE),
@@ -148,9 +168,9 @@ class AssetCollectorTest(ModuleStoreTestCase):
         self.write(self.package, "public/block.js", block)
         self.write(self.package, "private.js", b"private();")
         not_collected = (
-            "/static/private.js",  # a file of the block's package, not a public one
             "/xblock/resource/package_block/private.js", "/xblock/resource/package_block/public/none.js",
-            "/xblock/resource/no_such_block/public/block.js", "/static/offline/",
+            "/xblock/resource/no_such_block/public/block.js",
+            "/static/private.js", "/static/offline/",  # a file of the block's package, not a public one; a directory
         )
         fragment = Fragment()
         for url in ("/static/offline/big.js", "/static/offline/collected.js", f"/static/{hashed}",
@@ -159,9 +179,11 @@ class AssetCollectorTest(ModuleStoreTestCase):
 
         resources = self.collector.collect(fragment).resources
 
+        # A /static/ name that is no platform file is a course file, as to the LMS
+        missing = [f"/{StaticContent.compute_location(self.course_key, name)}" for name in ("private.js", "offline/")]
         assert [resource.data for resource in resources] == [
             member(big, "js"), member(b"collected();", "js"), member(b"hashed();", "js"), member(block, "js"),
-            *not_collected,
+            *not_collected[:3], *map(online, missing),
         ]
         assert self.collector.skipped == [skipped(url, NOT_FOUND) for url in not_collected]
 
@@ -190,6 +212,11 @@ class AssetCollectorTest(ModuleStoreTestCase):
         assert self.collector.skipped == (
             [skipped(url, NOT_FOUND) for url in refused] + [skipped(url, UNRESOLVED) for url in malformed]
         )
+
+    def test_the_lookup_leaves_a_srcset_list_it_is_handed_whole_to_the_dom_pass(self):
+        self.asset("pic.png", PNG)
+
+        assert self.collector.lookup_asset_url(None, "pic.png 1x, /static/pic.png 2x") is None
 
     def test_a_member_is_named_by_its_content_hash_and_a_plain_extension(self):
         cases = [

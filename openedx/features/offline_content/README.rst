@@ -25,7 +25,7 @@ also needs its *Mobile Course Available* setting. A publish of an enabled course
 the CMS workers ``OFFLINE_CONTENT_PUBLISH_DELAY`` seconds later, unless one for the course is queued and has not
 started (a key in the default cache says so); that task queues one task per block to render, under the same rule.
 ``OFFLINE_CONTENT_MAX_FILE_SIZE`` and ``OFFLINE_CONTENT_MAX_ARCHIVE_SIZE`` (CMS settings) cap the course files an
-archive collects.
+archive collects; a file left out is linked to on the LMS of the course's site, where it opens with a connection.
 
 Running the command
 -------------------

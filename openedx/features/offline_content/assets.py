@@ -67,7 +67,7 @@ class AssetCollector:
     Collects the files of one archive of a course and rewrites the references to them.
 
     Course files are capped in size, each file and all of them in the archive; the platform's static files and block
-    resources are not.
+    resources are not. A reference to a course file left out becomes its URL on the LMS of the course's site.
 
     Attributes:
         files: the archive's files by member name.
@@ -83,13 +83,14 @@ class AssetCollector:
         self.skipped: list[dict] = []
         self._lms_root = lms_root_url(self.course_key)
         self._members: dict[str | AssetKey, str | None] = {}  # by URL, and by course asset for its other URLs
+        self._linked: set[str] = set()  # the LMS URLs of the course files left out
 
     def lookup_asset_url(self, _block: XBlock, path: str) -> str | None:
         """
         Collect the file of the reference ``/static/<path>``: the render's ``lookup_asset_url``.
 
         Returns:
-            The file's member name, or None to leave the reference as it is.
+            The file's member name, its URL on the LMS when it is a course file left out, or None to leave it alone.
         """
         return self._rewrite(f"/static/{path}")
 
@@ -156,8 +157,9 @@ class AssetCollector:
         """
         Return what the reference ``ref`` becomes in the archive, collecting its file, or None to leave it alone.
 
-        A root-relative reference to anything but a file becomes an absolute URL on the LMS of the course's site. A
-        malformed reference, or one naming a file no file system holds, is left alone and recorded.
+        A root-relative reference to anything but a file, or to a course file left out, becomes an absolute URL on the
+        LMS of the course's site; a malformed one, or one naming another file no file system holds, is left alone and
+        recorded.
 
         Arguments:
             link: whether ``ref`` links to a page, which is never recorded as missing.
@@ -167,6 +169,8 @@ class AssetCollector:
             parts = urlsplit(ref)
             if parts.scheme in _LEFT_ALONE or not (parts.netloc or parts.path) or parts.path in self.files:
                 return None  # names no file, or is a member already
+            if ref.partition("#")[0] in self._linked:
+                return None  # a course file left out, already linked to on the LMS
 
             resolved = urljoin(base, ref)
             parts = urlsplit(resolved)
@@ -177,8 +181,8 @@ class AssetCollector:
         url = urlunsplit(parts._replace(query="", fragment=""))
 
         if _static_name(url) is not None or url.startswith((_RESOURCE_VIEW, *_COURSE_ASSET_URLS)):
-            member = self._once(url, self._collect_file, url)
-            return member and member + (f"#{parts.fragment}" if parts.fragment else "")
+            rewritten = self._once(url, self._collect_file, url)
+            return rewritten and rewritten + (f"#{parts.fragment}" if parts.fragment else "")
 
         if parts.scheme or parts.netloc:
             rewritten, reason = None, EXTERNAL
@@ -195,7 +199,7 @@ class AssetCollector:
 
     def _collect_file(self, url: str) -> str | None:
         """
-        Collect the file behind ``url`` and return its member name, or None when it is left out.
+        Collect the file behind ``url`` and return its member name, or what a reference to it becomes if it is left out.
 
         A static URL names a platform static file, else a course asset: the order in which the LMS resolves ``/static/``
         references.
@@ -239,29 +243,30 @@ class AssetCollector:
 
     def _read_course_asset(self, key: AssetKey, url: str) -> str | None:
         """
-        Collect the asset ``key`` when it is one of the course's files that may be.
+        Collect the asset ``key`` when it is one of the course's files that may be, else link to it on the LMS.
         """
         if key.course_key != self.course_key:
-            return self._skip(url, OTHER_COURSE)
+            return self._leave_out(key, url, OTHER_COURSE)
 
         if key.block_id == course_code_library_asset_name():
-            return self._skip(url, CODE_LIBRARY)
+            return self._leave_out(key, url, CODE_LIBRARY)
 
         if (content := contentstore().find(key, throw_on_not_found=False, as_stream=True)) is None:
-            return self._skip(url, NOT_FOUND)
+            # a name with whitespace may be a srcset list the render's lookup was handed whole: left to the DOM pass
+            return self._skip(url, NOT_FOUND) if re.search(r"\s", url) else self._leave_out(key, url, NOT_FOUND)
 
         if content.length > self.max_file_size:
-            return self._skip(url, TOO_LARGE)
+            return self._leave_out(key, url, TOO_LARGE)
 
         data = content.copy_to_in_mem().data
 
-        return self._store(url, data, _extension(key.block_id, content.content_type), capped=True)
+        return self._store(url, data, _extension(key.block_id, content.content_type), asset=key)
 
-    def _store(self, url: str, data: bytes, extension: str, *, capped: bool = False) -> str | None:
+    def _store(self, url: str, data: bytes, extension: str, *, asset: AssetKey | None = None) -> str:
         """
         Add the file read from ``url`` to the archive, a stylesheet with its references rewritten; return its name.
 
-        A course file (``capped``) that would take the archive over its size cap is left out.
+        A course file (``asset``) that would take the archive over its size cap is left out and linked to on the LMS.
         """
         if extension == "css":
             css = self._rewrite_urls(data.decode(errors="surrogateescape"), _CSS_URL, base=url)
@@ -269,9 +274,9 @@ class AssetCollector:
 
         member = f"{_ASSETS}{hashlib.sha256(data).hexdigest()}.{extension}"
 
-        if capped and member not in self.files:
+        if asset is not None and member not in self.files:
             if len(data) > self._room:
-                return self._skip(url, ARCHIVE_FULL)
+                return self._leave_out(asset, url, ARCHIVE_FULL)
 
             self._room -= len(data)
 
@@ -288,6 +293,16 @@ class AssetCollector:
             self._members[key] = collect(*args)
 
         return self._members[key]
+
+    def _leave_out(self, key: AssetKey, url: str, reason: str) -> str:
+        """
+        Record the course file ``key`` left out for ``reason``; return its asset URL on the LMS, as the LMS page has it.
+        """
+        self._skip(url, reason)
+        linked = self._lms_root + StaticContent.serialize_asset_key_with_slash(key).replace("+block@", "+block/", 1)
+        self._linked.add(linked)
+
+        return linked
 
     def _skip(self, url: str, reason: str) -> None:
         """
